@@ -2,3 +2,4 @@ requests>=2.31
 scikit-learn>=1.3
 numpy
 # 임베딩(검색 retrieve.py --backend st, 유사도 sim_emb/sim_bs): sentence-transformers — Intel 맥은 Python 3.12 + torch==2.2.2 별도 venv(.venv-st), README 참고
+# FitTwin H2f(순서형 로짓 계층 모형): pymc — .venv-st에 "pymc>=5.16,<5.21" (numpy<2와 맞는 범위), experiments/fittwin/README.md 참고

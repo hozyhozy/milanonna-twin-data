@@ -8,9 +8,11 @@ python3 experiments/fittwin/eval2.py --run mock --no-h2f
    O1 − 각 조건의 macro-F1 차이를 같은 문항끼리 짝지은 95% 부트스트랩 구간으로
 2) 판단 구조 비교 (H2f) — 정답률이 같아도 '같은 이유'로 판단했는지
    - 속성: 2명 이상 공유 A 클래스 중 많이 쓴 6개(없으면 5·4개)
-   - 실제 점수: Holdout 언급의 입장(+1/0/−1)을 브랜드 특징(0/1)에 회귀. 사람별 계수를 전체 계수 쪽으로 당김
-     (덱은 순서형 로짓 계층 모형 — 이 코드는 같은 구조의 선형 근사(능형 회귀를 전체 평균 쪽으로)이고, 본분석에서 바꿀 자리)
-   - 트윈 점수: 가상 브랜드 프로필 16개(2^(6−2) 부분요인설계: E=ABC, F=BCD)에 각 조건이 답한 입장을 같은 방식으로 회귀
+   - 실제 점수: Holdout 언급의 입장(거절<조건부<지지)을 브랜드 특징(0/1)으로 설명하는 순서형 로짓 계층 모형
+     (h2f_ordinal.py, PyMC). 특징별 점수 = 사람 × 특징 계수의 사후 평균
+   - 트윈 점수: 가상 브랜드 프로필 16개(2^(6−2) 부분요인설계: E=ABC, F=BCD)에 각 조건이 답한 입장에 같은 모형
+   - --h2f-model linear 로 예전 선형 근사(사람별 계수를 전체 계수 쪽으로 당긴 능형 회귀)도 돌릴 수 있음 (비교·점검용)
+   - 탐색적 표시: 사람 3명 미만이거나, 한 사람당 언급 수의 중앙값이 특징 수의 2배 미만이거나, 수렴 점검(R̂ > 1.05 또는 발산)에 걸리면
    - 지표: 특징별 점수 부호 일치율, 사람별 순위 상관(스피어만) 평균, 가장 크게 반응하는 특징 일치율
    - 사람별 Holdout 언급이 --min-mentions 보다 적으면 그 사람은 빼고, 남은 사람이 3명 미만이면 '탐색적'으로 표시
 
@@ -70,6 +72,16 @@ def structure_metrics(real, twin):
             float(np.mean(top)) if top else float("nan"), len(ps))
 
 
+def fit_ordinal_by_person(fit, X_by_p, y_by_p, keep, a):
+    """사람별 자료를 하나로 쌓아 계층 모형을 한 번 맞추고, {사람: 특징 계수} 로 돌려준다.
+       입장 점수 −1/0/+1 → 순서 범주 0/1/2."""
+    X = np.vstack([X_by_p[p] for p in keep])                          # 모든 사람의 특징 행렬을 쌓음
+    y = np.concatenate([np.asarray(y_by_p[p]) for p in keep]).astype(int) + 1   # −1/0/+1 → 0/1/2
+    pidx = np.concatenate([[i] * len(X_by_p[p]) for i, p in enumerate(keep)])  # 각 행의 사람 번호
+    r = fit(X, y, pidx, len(keep), draws=a.draws, tune=a.tune, chains=a.chains, seed=0)
+    return {"coefs": {p: r["beta"][i] for i, p in enumerate(keep)}, "rhat_max": r["rhat_max"], "divergences": r["divergences"]}
+
+
 def h2f(a, d, ddir, gold_rows, bmap, persons_meta, cond_names):
     graph, classes = read_json(os.path.join(d, "graph.json")), read_json(os.path.join(d, "classes.json"))
     shared = sorted([c for c in classes["A"] if c["status"] == "클래스"], key=lambda c: -c["n"])
@@ -89,7 +101,20 @@ def h2f(a, d, ddir, gold_rows, bmap, persons_meta, cond_names):
     y_by_p = {p: np.array(y_by_p[p], dtype=float) for p in keep}
     if not keep:
         return [f"판단 구조 비교: Holdout 언급이 {a.min_mentions}개 이상인 사람이 없어 건너뜀"], []
-    real = shrunk_coefs(X_by_p, y_by_p)
+    notes = []                                                        # 탐색적으로 내리는 이유들
+    if a.h2f_model == "ordinal":
+        from h2f_ordinal import fit
+        real_fit = fit_ordinal_by_person(fit, X_by_p, y_by_p, keep, a)  # 순서형 로짓 계층 모형
+        real = real_fit["coefs"]
+        if real_fit["rhat_max"] > 1.05 or real_fit["divergences"] > 0:
+            notes.append(f"실제 점수 수렴 점검 걸림 (R̂ 최대 {real_fit['rhat_max']:.3f}, 발산 {real_fit['divergences']})")
+    else:
+        real = shrunk_coefs(X_by_p, y_by_p)                           # 선형 근사 (예전 방식)
+    med = float(np.median([len(X_by_p[p]) for p in keep]))
+    if len(keep) < 3:
+        notes.append("사람 3명 미만")
+    if med < 2 * n_attr:
+        notes.append(f"한 사람당 Holdout 언급 중앙값 {med:.0f}개 < 특징 수의 2배({2 * n_attr})")
 
     D = design(n_attr)                                                # 16 × n_attr
     twin = Twin(graph, classes, load_params(a.run))
@@ -114,15 +139,27 @@ def h2f(a, d, ddir, gold_rows, bmap, persons_meta, cond_names):
                 block = f"{persons_meta[p]['pseudonym']} — {persons_meta[p]['intro']}"   # B1도 여기서는 소개만 (발췌는 예측 단계에서 평가)
                 s, _ = ask(llm, block, txt, f"H2f{cond}{p}{i}")
             ys[p].append(STANCE_SCORE[s])
-        tw = {p: np.linalg.lstsq(np.column_stack([np.ones(16), D]), np.array(ys[p]), rcond=None)[0][1:] for p in keep}
+        conv = ""
+        if a.h2f_model == "ordinal":                                  # 트윈 답에도 같은 모형
+            tf = fit_ordinal_by_person(fit, {p: D for p in keep}, {p: np.array(ys[p]) for p in keep}, keep, a)
+            tw = tf["coefs"]
+            conv = f"{tf['rhat_max']:.3f} / {tf['divergences']}"
+        else:
+            tw = {p: np.linalg.lstsq(np.column_stack([np.ones(16), D]), np.array(ys[p]), rcond=None)[0][1:] for p in keep}
         sg, rho, top, n = structure_metrics(real, tw)
-        out_rows.append([cond, n, round(sg, 3), round(rho, 3), round(top, 3)])
-    tag = " (탐색적: 사람 3명 미만)" if len(keep) < 3 else ""
+        out_rows.append([cond, n, round(sg, 3), round(rho, 3), round(top, 3), conv])
+    tag = " (탐색적)" if notes else ""
+    model_line = ("실제·트윈 점수 모두 순서형 로짓 계층 모형(PyMC)의 사후 평균입니다." if a.h2f_model == "ordinal"
+                  else "실제·트윈 점수는 선형 근사(사람별 계수를 전체 계수 쪽으로 당긴 능형 회귀)입니다 — 점검용.")
     lines += [f"## 판단 구조 비교 (H2f){tag}", "",
               f"속성 {n_attr}개: " + ", ".join(f"{c['id']} {c['label']}" for c in attrs) + f" · 사람 {len(keep)}명 · 가상 프로필 16개", "",
-              "실제 점수는 순서형 로짓 계층 모형 대신 같은 구조의 선형 근사(사람별 계수를 전체 계수 쪽으로 당김)로 계산했습니다.", "",
-              "| 조건 | 사람 수 | 부호 일치율 | 순위 상관 | 최대 특징 일치 |", "|---|---|---|---|---|"]
-    lines += [f"| {r[0]} | {r[1]} | {r[2]} | {r[3]} | {r[4]} |" for r in out_rows]
+              model_line, ""]
+    if a.h2f_model == "ordinal":
+        lines += [f"실제 점수 수렴: R̂ 최대 {real_fit['rhat_max']:.3f}, 발산 {real_fit['divergences']}", ""]
+    if notes:
+        lines += ["탐색적으로 보고하는 이유: " + "; ".join(notes), ""]
+    lines += ["| 조건 | 사람 수 | 부호 일치율 | 순위 상관 | 최대 특징 일치 | 트윈 모형 R̂ 최대 / 발산 |", "|---|---|---|---|---|---|"]
+    lines += [f"| {r[0]} | {r[1]} | {r[2]} | {r[3]} | {r[4]} | {r[5] or '-'} |" for r in out_rows]
     return lines, out_rows
 
 
@@ -132,6 +169,11 @@ def main():
     ap.add_argument("--data", default="")
     ap.add_argument("--no-h2f", action="store_true")
     ap.add_argument("--min-mentions", type=int, default=5, help="H2f에 넣을 사람의 최소 Holdout 언급 수")
+    ap.add_argument("--h2f-model", default="ordinal", choices=["ordinal", "linear"],
+                    help="ordinal: 순서형 로짓 계층 모형(PyMC, 덱 기준) / linear: 예전 선형 근사(점검용)")
+    ap.add_argument("--draws", type=int, default=1000, help="PyMC 사후 표본 수 (체인마다)")
+    ap.add_argument("--tune", type=int, default=1000, help="PyMC 적응 단계 표본 수")
+    ap.add_argument("--chains", type=int, default=2)
     a = ap.parse_args()
     d = run_dir(a.run)
     ddir = data_dir(a.run, a.data)
@@ -167,7 +209,7 @@ def main():
         bmap = read_json(os.path.join(d, "brand_map.json"))
         hl, hrows = h2f(a, d, ddir, hold, bmap, persons_meta, conds)
         lines += [""] + hl
-        write_csv(os.path.join(d, "h2f.csv"), ["조건", "사람 수", "부호 일치율", "순위 상관", "최대 특징 일치"], hrows)
+        write_csv(os.path.join(d, "h2f.csv"), ["조건", "사람 수", "부호 일치율", "순위 상관", "최대 특징 일치", "트윈 모형 R̂ 최대 / 발산"], hrows)
     open(os.path.join(d, "eval2.md"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
     print("\n".join(lines))
 
