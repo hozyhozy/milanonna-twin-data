@@ -26,6 +26,7 @@ from ftcommon import (run_dir, read_json, read_jsonl, write_csv, data_dir, load_
                       STANCE_SCORE, sim_matrix, get_llm)
 from metrics import summarize, paired_bootstrap
 from infer import Twin, query_text
+from brand_map import feature_signs
 
 ORDER = ["최다범주", "G3", "B0", "B1", "O1", "O1-list", "O1-noborrow", "O1-Vonly"]
 
@@ -93,8 +94,8 @@ def h2f(a, d, ddir, gold_rows, bmap, persons_meta, cond_names):
     # 실제 점수: Holdout 언급 → (브랜드 특징 0/1, 입장 점수)
     X_by_p, y_by_p = {}, {}
     for m in gold_rows:
-        feats = set(bmap[m["brand_id"]]["feature_classes"])
-        X_by_p.setdefault(m["person"], []).append([int(x in feats) for x in aid])
+        sg = feature_signs(bmap[m["brand_id"]])                       # 클래스 → +1(내세움) / −1(반대를 내세움)
+        X_by_p.setdefault(m["person"], []).append([sg.get(x, 0) for x in aid])   # 언급 안 했으면 0
         y_by_p.setdefault(m["person"], []).append(STANCE_SCORE[m["polarity"]])
     keep = [p for p in X_by_p if len(X_by_p[p]) >= a.min_mentions]
     X_by_p = {p: np.array(X_by_p[p]) for p in keep}
@@ -125,7 +126,7 @@ def h2f(a, d, ddir, gold_rows, bmap, persons_meta, cond_names):
         for row in D:
             f_on = [attrs[i] for i in range(n_attr) if row[i]]
             profiles.append((p, {"category": cat, "features": [{"tag": c["label"]} for c in f_on],
-                                 "feature_classes": [c["id"] for c in f_on], "values": []}))
+                                 "feature_classes": [c["id"] for c in f_on], "feature_signs": [1] * len(f_on), "values": []}))
     R = sim_matrix([query_text(bm) for _, bm in profiles], twin.btext, "H2f 가상 프로필 관련성")
     llm = get_llm("generation") if any(c in cond_names for c in ("B0", "B1")) else None
     from baselines import ask

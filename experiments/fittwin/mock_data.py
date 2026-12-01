@@ -30,6 +30,11 @@ FEATURES = {
     "자연성분": (["성분이 순하다", "자연 유래다"], "피부가 덜 상한다", "안전", "지킴"),
     "새로움":   (["요즘 뜨는 것이다", "처음 보는 방식이다"], "신선하게 느껴진다", "자극", "지킴"),
 }
+NEG = {  # 일부 특징의 '반대' 표현 — 브랜드가 반대를 내세우는 경우 (반대말 연결 시험용)
+    "일시성": ["유행을 타지 않는다", "오래 입을 수 있다"],
+    "과시성": ["로고가 없다"],
+    "새로움": ["오래된 방식 그대로다"],
+}
 TOPICS = {"패션": ["코트", "운동화", "가방", "청바지"], "뷰티": ["선크림", "립스틱", "토너"],
           "리빙": ["머그컵", "이불", "수납장"], "식품": ["간편식", "커피 원두"], "테크": ["무선 이어폰"]}
 GROUPS = [  # 두 무리의 기본 취향 (+1 좋아함, −1 싫어함, 0 무관) — 같은 무리끼리 빌리면 도움이 되게
@@ -38,9 +43,11 @@ GROUPS = [  # 두 무리의 기본 취향 (+1 좋아함, −1 싫어함, 0 무�
 ]
 
 
-def stance_of(beta, feats, r, noise=0.25):
-    """특징들의 β 평균에 잡음을 더해 입장을 정한다 (+ 지지 / 0 근처 조건부 / − 거절)."""
-    u = sum(beta[f] for f in feats) / len(feats) + r.gauss(0, noise)   # 평균 호불호 + 잡음
+def stance_of(beta, feats, r, noise=0.25, signs=None):
+    """특징들의 β 평균에 잡음을 더해 입장을 정한다 (+ 지지 / 0 근처 조건부 / − 거절).
+    signs: 특징마다 +1(그 성질을 내세움) / −1(그 반대를 내세움). 없으면 모두 +1."""
+    signs = signs or [1] * len(feats)
+    u = sum(s * beta[f] for f, s in zip(feats, signs)) / len(feats) + r.gauss(0, noise)   # 부호 반영 평균 + 잡음
     return "지지" if u > 0.35 else "거절" if u < -0.35 else "조건부"
 
 
@@ -97,11 +104,14 @@ def main():
     for b in range(a.brands):
         cat = r.choice(list(TOPICS))
         feats = r.sample(list(FEATURES), r.choice([2, 3]))       # 브랜드가 내세우는 특징 2–3개
-        text = f"브랜드{b + 1}의 {r.choice(TOPICS[cat])}는 " + ", ".join(r.choice(FEATURES[f][0]) for f in feats) + \
-               f". {FEATURES[feats[0]][1]}."                      # 소개 문구
+        signs = [-1 if (f in NEG and r.random() < 0.4) else 1 for f in feats]   # 일부는 그 반대를 내세움
+        forms = [r.choice(NEG[f]) if s < 0 else r.choice(FEATURES[f][0]) for f, s in zip(feats, signs)]
+        cons = [FEATURES[f][1] for f, s in zip(feats, signs) if s > 0]          # 내세운 성질의 결과만 약속
+        text = f"브랜드{b + 1}의 {r.choice(TOPICS[cat])}는 " + ", ".join(forms) + (f". {cons[0]}." if cons else ".")
         brands.append({"brand_id": f"B{b + 1:02d}", "name": f"브랜드{b + 1}", "category": cat, "text": text,
-                       "_gold": {"category": cat, "features": [FEATURES[f][0][0] for f in feats],
-                                 "values": [FEATURES[f][2] for f in feats]}, "_latent": feats})
+                       "_gold": {"category": cat, "features": forms, "consequences": cons[:1],
+                                 "values": [FEATURES[f][2] for f, s in zip(feats, signs) if s > 0]},
+                       "_latent": feats, "_signs": signs})
     write_jsonl(os.path.join(out, "brands.jsonl"), brands)
 
     mentions, n = [], 0
@@ -110,10 +120,11 @@ def main():
             n += 1
             date = r.choice(["2024-09-01", "2024-11-20"]) if r.random() < 0.4 else r.choice(["2025-03-01", "2025-08-15"])
             mentions.append({"mention_id": f"M{n:04d}", "person": pid, "brand_id": b["brand_id"], "date": date,
-                             "sponsored": False, "polarity": stance_of(beta, b["_latent"], r), "phrase": "(모의)"})
+                             "sponsored": False, "polarity": stance_of(beta, b["_latent"], r, signs=b["_signs"]), "phrase": "(모의)"})
     write_jsonl(os.path.join(out, "mentions.jsonl"), mentions)
     write_json(os.path.join(out, "_mock_synonyms.json"),          # 모의 정규화 판정이 쓰는 정답 묶음
-               {form: f for f, (forms, *_) in FEATURES.items() for form in forms})
+               {**{form: f for f, (forms, *_) in FEATURES.items() for form in forms},
+                **{form: "!" + f for f, forms in NEG.items() for form in forms}})   # '!' = 반대 뜻
     write_json(os.path.join(out, "_mock_betas.json"), betas)       # H2f 점검용 정답 취향
     print(f"모의 자료: 사람 {len(persons)} · 발화 {len(utts)} · 브랜드 {len(brands)} · 언급 {len(mentions)} → {out}")
 

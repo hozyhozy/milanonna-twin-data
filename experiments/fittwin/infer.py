@@ -15,7 +15,9 @@ Layer 2 특징 인식 투표
   표 무게 w_k = 관련성(질의↔상자) × Sim(P, 상자 주인) → 특징 분포 π(a)
 Layer 3 본인 판단
   β̂(P,a) 본인 상자의 찬반으로 추정, 상자가 적으면 본인 평균 쪽으로 당김 (κ)
-  U = Σ π(a)·β̂(P,a) (본인 점수가 있는 특징만), 덮는 비중 c = 본인 점수가 있는 특징의 π 합
+  U = Σ π(a)·s(a)·β̂(P,a) (본인 점수가 있는 특징만), 덮는 비중 c = 본인 점수가 있는 특징의 π 합
+  s(a) 브랜드 지도가 그 특징의 '반대'를 내세운다고 판정한 클래스면 −1, 아니면 +1
+       (예: "유행을 타지 않는다" → 일시성 클래스, s = −1 → 일시성을 싫어하는 사람에게는 + 쪽)
   입장: U ≥ θ 지지 / U ≤ −θ 거절 / 그 사이 조건부      확신: c ≥ c_hi 답 / c < c_lo 보류 / 그 사이 단서
 
 제거 조건 (평가 2)
@@ -31,7 +33,7 @@ import numpy as np
 from ftcommon import (run_dir, read_json, write_jsonl, write_csv, data_dir, load_corpus, load_params, split_of,
                       sim_matrix)
 from profiles import by_person, value_profile, cosine, feature_set, category_stance, beta_hat
-from brand_map import brand_value_vec
+from brand_map import brand_value_vec, feature_signs
 
 CONDS = ["O1", "O1-list", "O1-noborrow", "O1-Vonly"]
 
@@ -127,8 +129,9 @@ class Twin:
         else:
             pi = self.votes(p, rel, self.P["k"])
         bh = self.bh(p, link=(cond != "O1-list"))
+        sg = feature_signs(bm)                                                          # 브랜드가 반대를 내세운 클래스는 −1
         cov = [a for a in pi if a in bh]                                                # 본인 점수가 있는 특징
-        U = sum(pi[a] * bh[a] for a in cov)                                             # U = Σ π(a)·β̂(P,a)
+        U = sum(pi[a] * sg.get(a, 1) * bh[a] for a in cov)                              # U = Σ π(a)·s(a)·β̂(P,a)
         c = sum(pi[a] for a in cov)                                                     # 덮는 비중
         s, conf = self.decide(U, c)
         own = [b for b in self.bp.get(p, []) if b["A"] in cov]                          # 근거: 해당 특징의 본인 상자

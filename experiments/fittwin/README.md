@@ -10,7 +10,7 @@
 | T1 입장 추출 · T2 A·C·V 분해 (MR1·MR2·MR4) | `extract_stances.py` | 협찬 발화·Train 밖 발화 제외 → 입장마다 대상·범주·찬반·A·C·V·원문 구절 |
 | T3–T4 꼬리표 정규화·2명 승격 (MR3) | `promote.py` | 임베딩 후보 묶음 → LLM 의미 판정 → 2명 이상이면 공유 클래스, 1명이면 대기 |
 | T5 입장 상자 · 공리 검사 (MR1·MR4·MR7) | `graph.py` | n-ary 상자 + 공리 N1–N7 (`check.md`) |
-| T7 브랜드 지도 · 다층 일치도 (MR6, KT3) | `brand_map.py` | 브랜드 문구를 같은 스키마로 분해, 특징 → A 클래스 연결, 가치·이유·방향 일치도 |
+| T7 브랜드 지도 · 다층 일치도 (MR6, KT3) | `brand_map.py` | 브랜드 문구를 같은 A·C·V 스키마로 분해, A·C → 클래스 연결(같음/반대/무관 판정), 가치·이유(A·C)·방향 일치도 |
 | T6 Layer 1–3 추론 (MR5, Figure 5) | `infer.py` (+ `profiles.py`) | 사람 유사도 → 특징 인식 투표(A만, 찬반은 빌리지 않음) → 본인 점수 β̂ → 입장·확신 |
 | MR7 시점 통제 | `ftcommon.split_of`, `tune.py` | Train ~2024-06 / 개발 2024-07~12 (파라미터 결정) / Holdout 2025~ (채점만) |
 | 평가 2 기준선 | `baselines.py` | 최다 범주(항상 지지) · G3(실명만) · B0(가명+소개) · B1(원문 발췌) |
@@ -43,7 +43,7 @@ MOCK_LLM=1 EMBED_ALLOW_TFIDF=1 python3 experiments/fittwin/run_all.py --run mock
 .venv-st/bin/python experiments/fittwin/run_all.py --run real --data data/influencers --stages promote,graph,brand,tune,infer,baseline,eval
 ```
 
-결과는 `experiments/runs/fittwin/<run>/`에 쌓입니다. 사람이 볼 것: `check.md`(공리), `classes.csv`(묶음이 맞는지),
+결과는 `experiments/runs/fittwin/<run>/`에 쌓입니다. 사람이 볼 것: `check.md`(공리), `classes.csv`(묶음이 맞는지), `brand_links.csv`(브랜드 꼬리표가 어느 클래스에 같음/반대로 붙었는지),
 `congruence.csv`(일치도), `eval2.md`(예측 비교·H2f), `sim_persons.csv`(사람 유사도), `params.json`(개발 구간에서 정한 값).
 
 ## 파라미터 (`ftcommon.DEFAULT_PARAMS`, `tune.py`가 개발 구간에서 바꿈)
@@ -63,6 +63,14 @@ MOCK_LLM=1 EMBED_ALLOW_TFIDF=1 python3 experiments/fittwin/run_all.py --run mock
 `mock_data.py`는 사람마다 특징별 호불호를 정해 두고(두 무리), 같은 특징을 여러 표현으로 말하게 하고, 협찬 발화와 Train 밖 발화를 섞습니다.
 모의 모드에서 추출·정규화는 정답 구조를 그대로 돌려주므로, **모의 결과의 수치는 코드가 끝까지 도는지 보는 용도이고 가설 검증이 아닙니다.**
 (모의 자료에서는 TF-IDF 관련성이 거칠어 O1-noborrow가 O1보다 높게 나옵니다. e5로 실제 자료를 돌려야 의미가 있습니다.)
+
+## 브랜드 A·C·V와 반대말 처리 (2026-12-01 추가)
+
+- 브랜드 문구도 A(내세우는 특징)·C(약속하는 결과)·V(지킨다는 가치)로 뽑습니다. 브랜드가 직접 쓴 글만 넣습니다 (인플루언서 말·리뷰 금지 — 정답 누출).
+- 클래스 연결은 임베딩 후보 → LLM 판정(같음 / 반대 / 무관). 임베딩만 쓰면 "유행을 타지 않는다"가 일시성 클래스에 '같은 뜻'으로 붙어 예측이 뒤집힙니다.
+- 반대로 판정된 특징은 부호 −1로 저장되고(`feature_signs`), Layer 3에서 U = Σ π(a)·s(a)·β̂(P,a), 일치도의 방향 층, H2f 설계 행렬(+1/−1/0)에 반영됩니다.
+- 꼬리표 묶기(T3–T4) 판정 프롬프트에도 "반대말은 묶지 않는다"를 넣었습니다.
+- 모의 자료(반대 표현 브랜드 포함)에서 반대 표현이 있는 브랜드 18건의 정답 수: 부호 반영 14 vs 부호 무시 4 (형식 점검용 수치).
 
 ## 덱과 다르게 둔 것 · 남은 일
 
