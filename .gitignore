@@ -24,3 +24,7 @@ experiments/prompts/system_G3.txt
 
 # 가상환경
 .venv*/
+
+# FitTwin: 실명 파일과 실행 결과는 로컬에만
+**/real_names.json
+experiments/runs/fittwin/
