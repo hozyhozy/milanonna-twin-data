@@ -1,5 +1,7 @@
 # experiments — 파일럿 실행 코드
 
+> 인플루언서 브랜드 협업 적합도(FitTwin, 덱 MECOL_FitTwin_DSR_v2) 코드는 `experiments/fittwin/README.md`. 아래는 P01 파일럿.
+
 설계: `docs/파일럿_실험설계_편향테스트_v1.md`. 모든 스크립트는 저장소 루트에서 실행.
 
 ```

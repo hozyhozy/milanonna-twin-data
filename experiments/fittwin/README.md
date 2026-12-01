@@ -1,0 +1,73 @@
+# FitTwin — 인플루언서 판단 근거 온톨로지로 브랜드 협업 적합도 추론
+
+덱 `MECOL_FitTwin_DSR_v2` (2026-12-01)의 설계를 코드로 옮긴 것입니다. 기존 P01 파일럿(`experiments/ontology`)은 그대로 두고,
+그 추출 프롬프트(A·C·V 세 질문 칸)와 정리 함수만 가져다 씁니다. 모든 명령은 저장소 루트에서 실행합니다.
+
+## 덱 ↔ 코드 대응
+
+| 덱 | 파일 | 하는 일 |
+|---|---|---|
+| T1 입장 추출 · T2 A·C·V 분해 (MR1·MR2·MR4) | `extract_stances.py` | 협찬 발화·Train 밖 발화 제외 → 입장마다 대상·범주·찬반·A·C·V·원문 구절 |
+| T3–T4 꼬리표 정규화·2명 승격 (MR3) | `promote.py` | 임베딩 후보 묶음 → LLM 의미 판정 → 2명 이상이면 공유 클래스, 1명이면 대기 |
+| T5 입장 상자 · 공리 검사 (MR1·MR4·MR7) | `graph.py` | n-ary 상자 + 공리 N1–N7 (`check.md`) |
+| T7 브랜드 지도 · 다층 일치도 (MR6, KT3) | `brand_map.py` | 브랜드 문구를 같은 스키마로 분해, 특징 → A 클래스 연결, 가치·이유·방향 일치도 |
+| T6 Layer 1–3 추론 (MR5, Figure 5) | `infer.py` (+ `profiles.py`) | 사람 유사도 → 특징 인식 투표(A만, 찬반은 빌리지 않음) → 본인 점수 β̂ → 입장·확신 |
+| MR7 시점 통제 | `ftcommon.split_of`, `tune.py` | Train ~2024-06 / 개발 2024-07~12 (파라미터 결정) / Holdout 2025~ (채점만) |
+| 평가 2 기준선 | `baselines.py` | 최다 범주(항상 지지) · G3(실명만) · B0(가명+소개) · B1(원문 발췌) |
+| 평가 2 제거 조건 | `infer.py --conds` | O1-list(사슬 연결 제거) · O1-noborrow(인식 투표 제거) · O1-Vonly(가치만) |
+| 평가 2 지표 · H2f (Figure 7) | `eval2.py` (+ `metrics.py`) | macro-F1·커버리지·확신별 정확도·짝지은 부트스트랩, 판단 구조 비교 |
+| 한 번에 | `run_all.py` | 위 순서대로 |
+
+평가 1(추출·수렴의 금 표준 비교), 평가 3(협찬 반응), 평가 4(실무자)는 아직 코드가 없습니다.
+
+## 자료 형식 (`data/influencers/`)
+
+| 파일 | 한 줄 / 내용 |
+|---|---|
+| `persons.json` | `{"P01": {"pseudonym": "노라", "intro": "가명 기준 짧은 소개"}}` |
+| `utterances.jsonl` | 자막 한 구간: `utt_id, person, video_id, date(YYYY-MM-DD), sponsored, question(없으면 null), text` |
+| `brands.jsonl` | `brand_id, name, category, text(브랜드 소개 문구)` |
+| `mentions.jsonl` | 평가 2 정답: `mention_id, person, brand_id, date, sponsored(false), polarity(지지/조건부/거절), phrase` |
+| `real_names.json` | **로컬 전용(.gitignore)**. G3 기준선용 `{"P01": "실명"}` |
+
+## 실행
+
+```bash
+# 1) 모의 자료로 형식 점검 (API·임베딩 없이)
+MOCK_LLM=1 EMBED_ALLOW_TFIDF=1 python3 experiments/fittwin/run_all.py --run mock --mock
+
+# 2) 실제 자료 (임베딩 단계가 있으므로 .venv-st)
+.venv-st/bin/python experiments/fittwin/run_all.py --run real --data data/influencers
+
+# 단계만 골라서 (예: 추출은 끝났고 승격부터)
+.venv-st/bin/python experiments/fittwin/run_all.py --run real --data data/influencers --stages promote,graph,brand,tune,infer,baseline,eval
+```
+
+결과는 `experiments/runs/fittwin/<run>/`에 쌓입니다. 사람이 볼 것: `check.md`(공리), `classes.csv`(묶음이 맞는지),
+`congruence.csv`(일치도), `eval2.md`(예측 비교·H2f), `sim_persons.csv`(사람 유사도), `params.json`(개발 구간에서 정한 값).
+
+## 파라미터 (`ftcommon.DEFAULT_PARAMS`, `tune.py`가 개발 구간에서 바꿈)
+
+| 이름 | 기본 | 뜻 |
+|---|---|---|
+| `w` | ⅓, ⅓, ⅓ | Layer 1 가중치 (S_pol, S_AC, S_V) |
+| `lam` | 0.05 | 사람 유사도 하한 λ |
+| `infer_v_weight` | 0.5 | 추론된 가치의 무게 |
+| `k` | 20 | Layer 2 표를 받는 상위 상자 수 |
+| `kappa` | 2 | Layer 3 당기는 강도 κ: β̂ = (n·평균 + κ·본인 평균)/(n + κ) |
+| `theta` | 0.25 | 입장 임계값 θ |
+| `c_lo`, `c_hi` | 0.3, 0.6 | 확신: c < c_lo 보류, c ≥ c_hi 답, 사이는 단서 |
+
+## 모의 자료에 대해
+
+`mock_data.py`는 사람마다 특징별 호불호를 정해 두고(두 무리), 같은 특징을 여러 표현으로 말하게 하고, 협찬 발화와 Train 밖 발화를 섞습니다.
+모의 모드에서 추출·정규화는 정답 구조를 그대로 돌려주므로, **모의 결과의 수치는 코드가 끝까지 도는지 보는 용도이고 가설 검증이 아닙니다.**
+(모의 자료에서는 TF-IDF 관련성이 거칠어 O1-noborrow가 O1보다 높게 나옵니다. e5로 실제 자료를 돌려야 의미가 있습니다.)
+
+## 덱과 다르게 둔 것 · 남은 일
+
+- **H2f 실제 점수**: 덱은 순서형 로짓 계층 모형입니다. 지금 코드는 같은 구조의 선형 근사(사람별 계수를 전체 계수 쪽으로 당긴 능형 회귀)입니다. 본분석에서 순서형 로짓(예: `statsmodels` OrderedModel 또는 베이지안 계층 모형)으로 바꿀 자리입니다.
+- **H2f의 B1**: 가상 프로필 질문에는 발췌 없이 소개만 줍니다 (가상 브랜드라 찾을 문구가 없음).
+- **Schwartz**: 기존 파일럿과 같은 10칸입니다. 19개 세분화 가치로 바꾸려면 `experiments/ontology/common.py`의 `SCHWARTZ`를 바꾸면 추출·검사·일치도가 같이 따라갑니다.
+- **O1-noborrow**: "인식 투표 제거"를 브랜드 특징 균등 분포로 구현했습니다. 본인 상자만으로 투표하는 변형이 필요하면 `Twin.votes`에 조건을 하나 더 두면 됩니다.
+- 평가 1·3·4 코드는 아직 없습니다.
