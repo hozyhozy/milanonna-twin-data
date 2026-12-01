@@ -1,121 +1,393 @@
-# 온톨로지 파일럿 (P01 한 사람)
+# 온톨로지 파일럿 (P01)
 
-설계 기준: 인물 온톨로지 설계표 v0.3 · 예시 페이지 "꼬리표에서 관계도까지". 저장소 루트에서 실행합니다. 키는 기존과 같이 `experiments/.env`의 `DEEPSEEK_API_KEY`.
+공개 인터뷰 발화로 한 사람(P01, 가명 "노라")의 판단 근거를 **관계도(인물 온톨로지)**로 만들고, 처음 보는 질문에 트윈이 본인처럼 답하는지 시험하는 코드입니다. 최종 실행은 `pilot4`입니다.
 
-## v2 (2026-11-22) — 1차 결과 반영
+- 설계 기준: 인물 온톨로지 설계표 v0.4 · 예시 페이지 `docs/꼬리표에서_관계도까지_예시.html`
+- 저장소 루트에서 실행합니다. API 키는 `experiments/.env`의 `DEEPSEEK_API_KEY`입니다.
+- **실행 환경:** 모든 단계를 `.venv-st/bin/python`으로 실행합니다. answer·compare·borrow가 e5 임베딩(sentence-transformers)을 쓰고, `.venv`(Python 3.14)로 실행하면 시작할 때 멈춥니다(`embed.require_st`). 일부러 문자 유사도로 돌릴 때만 `--retrieval tfidf --match char` 또는 `EMBED_ALLOW_TFIDF=1`.
 
-| 바뀐 것 | 이유 (pilot1) |
+---
+
+## 1. 파이프라인
+
+```mermaid
+flowchart LR
+    T["Train 발화 381<br/>data/anon"] --> CL["⓪ clean.py<br/>자막 최소 교정"]
+    CL --> EX["① extract.py<br/>발화 → 입장·A·C·V·일화"]
+    EX --> BU["② build.py<br/>입장 상자 ST · 일화 상자 EP"]
+    BU --> CH["③ check.py<br/>공리 검사"]
+    BU --> STA["④ stats.py<br/>칸 채움 · 꼬리표 수렴"]
+    BU --> AN["⑤ answer.py<br/>Holdout 질문에 트윈 답"]
+    BR["borrow.py<br/>새 질문: 대상 인식 빌리기"] --> AN
+    AN --> CO["⑥ compare.py<br/>실제 답과 칸끼리 맞대기"]
+    EX -.-> ME["merge.py<br/>꼬리표 합치기 → 코드북"]
+    ME -.->|"--tags"| EX
+```
+
+| 단계 | 스크립트 | 하는 일 | 출력 (`experiments/runs/ontology/<run>/`) |
+|---|---|---|---|
+| ⓪ 교정 (선택) | `clean.py` | 자동 자막의 인식 오류만 최소로 고침. 원문과 유사도 0.75 미만이면 '고쳐 쓴 것'으로 보고 버림 | `_clean/<split>.jsonl` (모든 run이 같이 씀) |
+| ① 추출 | `extract.py` | 발화를 질문 상황·입장·특징 A·결과 C·가치 V·근거 등급·일화·특질 단서로 분해. 꼬리표 목록은 읽으며 자람 | `extract.jsonl`, `tags.json` |
+| ② 상자 | `build.py` | 입장 상자 ST-0001…, 일화 상자 EP-0001…, 공유 점(대상·특징·결과·가치) | `graph.json`, `sheet_*.csv` |
+| ③ 공리 | `check.py` | A02·A03·A04·A05·A09·A11·A12·A13·A16·A17·A18·A19 + 구절 원문 일치(G1) | `check.md`, `violations.csv` |
+| ④ 통계 | `stats.py` | 칸 채움 비율, 꼬리표 수렴 곡선, 근거 등급, 역량 질문 자동 점검 | `stats.md`, `tag_growth.csv` |
+| ⑤ 답변 | `answer.py` | Holdout 질문에 조건별 트윈 답 생성 (아래 표) | `answers.jsonl`, `prompts_sample.md`, `answer_meta.json`, `borrow_trace.jsonl` |
+| ⑥ 비교 | `compare.py` | 실제 답과 트윈 답을 같은 추출기로 분해해 대상·찬반·특징·결과·가치·일화를 맞댐. Retest 천장, 같은 문항끼리 95% 부트스트랩 구간 | `compare.md`, `compare.jsonl` |
+| 합치기 | `merge.py` | 뜻이 같은 꼬리표를 묶어 코드북 제안 → 사람이 CSV를 고쳐 적용 | `merge_proposal.csv` |
+| 6단계 | `borrow.py` | 새 질문에 대상 인식만 빌려 답하기 (5절) | `answer.py`가 불러 씀 |
+
+**답변 조건 (`--conds`)**
+
+| 조건 | LLM에 주는 것 |
 |---|---|
-| A·C·V 경계: 계기 사건 → 일화, 본인 성격 → 특질 단서(trait_cues), 말 안 했으면 비움 | A 칸에 '노래에 반함', '책임감' 같은 계기·성격이 들어감 |
-| 가치 칸을 정리된 말(words)과 원문 구절(phrase)로 분리 | 자막 오류 문장이 가치 꼬리표가 됨 |
-| 근거 등급을 찬반·가치에 따로 | 98%가 '직접 진술'로 나와 구분이 안 됨 |
-| 만든 질문(derived)은 질문 상황 '알 수 없음' | 원래 질문이 없어 상황을 알 수 없음 |
-| 말투 메모에서 자막 인식 오류 제외 | 트윈이 '예 아,' 같은 인식 오류를 말투로 흉내 냄 |
-| clean.py: 자막 교정(선택, 원문은 보존) | 자막 오류 |
-| merge.py: 꼬리표 합치기(코드북) | 꼬리표가 수렴하지 않음(한 번만 쓰인 것 74~88%) |
-| compare.py: 대상이 같은 입장끼리 찬반 비교, 일화를 '본인 일화 재사용'과 '근거 없는 일화'로 구분, Retest 천장 | 첫 입장끼리만 비교, 일화 지표가 재사용과 지어냄을 구분 못 함 |
+| B0 | 기본 소개만 |
+| B1 | Train 원문 문답 중 질문과 가까운 k개 (e5로 찾음) |
+| O1 | 관계도에서 질문과 가까운 본인 입장 상자 k개 + 본인 일화 + 말투 메모 (본인 것만, 가치에 근거 등급 표시) |
+| O2 | 본인 판단 규칙 + 빌린 대상 인식 + 확신 + 지시 (5절, 이 설계) |
+| O3 | 본인 판단 규칙 + O2와 같은 후보 상자를 찬반·가치째 (대조군) |
 
-### v2 실행 순서
+**graph.json 메모:** 상자의 `hasValue`는 본인 말(정리된 말)이고 Schwartz 칸은 `schwartz`에 있습니다. 설계표 v0.4 기준으로는 Schwartz 칸이 hasValue, 본인 말은 R24에 해당하므로 OWL로 옮길 때 이 대응으로 바꿉니다.
 
-```
-# 1) 교정 + 추출 + 비교 (pilot1과 같은 30발화·20문항)
-.venv-st/bin/python experiments/ontology/run_pilot.py --run pilot2 --limit 30 --n 20 --clean
+---
 
-# 2) 꼬리표 합치기 제안 → CSV를 열어 고침(묶음 쪼개기·합치기, 대표 이름, 상태)
-.venv-st/bin/python experiments/ontology/merge.py --run pilot2
+## 2. 실행
 
-# 3) 고친 CSV를 적용해 새 run으로 → 관계도·공리·통계 다시
-.venv-st/bin/python experiments/ontology/merge.py --run pilot2 --apply experiments/runs/ontology/pilot2/merge_proposal.csv --to pilot2m
-.venv-st/bin/python experiments/ontology/run_pilot.py --run pilot2m --stages build,check,stats
-
-# 4) 다음 추출부터는 확정한 코드북에서 고르게
-.venv-st/bin/python experiments/ontology/run_pilot.py --run pilot3 --limit 0 --n 50 --clean --tags experiments/runs/ontology/pilot2/merge_proposal.csv
-```
-
-교정본은 `experiments/runs/ontology/_clean/`에 한 번만 만들어 모든 run이 같이 씁니다. 유사도가 0.75 미만인 교정은 '고쳐 쓴 것'으로 보고 버립니다(원문 사용).
-
-## 한 번에 (v1)
-
-```
-# API 없이 형식만 점검
+```bash
+# API 없이 전 단계 형식만 점검
 MOCK_LLM=1 .venv-st/bin/python experiments/ontology/run_pilot.py --run mock
 
-# 작은 시험: Train 앞 30발화로 관계도, Holdout 20문항으로 답변 비교
-.venv-st/bin/python experiments/ontology/run_pilot.py --run pilot1 --limit 30 --n 20
+# 처음부터: 교정 → 추출(Train 전체) → 상자 → 공리 → 통계 → 답변 → 비교
+.venv-st/bin/python experiments/ontology/run_pilot.py --run <새 run> --limit 0 --n 50 --clean [--tags <코드북.csv>]
 
-# Train 전체(381발화) — 이어서 실행되므로 pilot1을 그대로 늘려도 됨
-.venv-st/bin/python experiments/ontology/run_pilot.py --run pilot1 --limit 0 --n 50
+# 꼬리표 합치기: 제안 → CSV를 열어 고침 → 새 run에 적용
+.venv-st/bin/python experiments/ontology/merge.py --run <run>
+.venv-st/bin/python experiments/ontology/merge.py --run <run> --apply experiments/runs/ontology/<run>/merge_proposal.csv --to <새 run>
+
+# 최종본(pilot4) 다시 보기: 저장된 추출로 상자·공리·통계, LLM 호출 없이 비교 재채점
+.venv-st/bin/python experiments/ontology/run_pilot.py --run pilot4 --stages build,check,stats
+.venv-st/bin/python experiments/ontology/compare.py --run pilot4 --clean --ceiling --rescore
+
+# 6단계 논리 점검 (모델·API 없이)
+.venv-st/bin/python experiments/ontology/borrow.py --selftest
+
+# 비교 인물 관계도가 생긴 뒤: O1·O2·O3 비교 (p02run 등은 그 사람으로 extract→build 한 run)
+.venv-st/bin/python experiments/ontology/run_pilot.py --run <새 run> --copy-extract-from pilot4 \
+    --stages build,answer,compare --n 50 --clean --conds B0,B1,O1,O2,O3 --others p02run,p03run [--sim-mode judg_val]
 ```
 
-중간에 끊겨도 다시 실행하면 이어서 합니다(LLM 응답은 `experiments/.cache/`에 저장).
+중간에 끊겨도 다시 실행하면 이어서 합니다(LLM 응답은 `experiments/.cache/`). 비용은 DeepSeek 기준 Train 전체 + Holdout 50이 호출 약 380 + 150 + 200회입니다.
 
-## 단계
+주요 옵션: `--copy-extract-from`(다른 run의 추출 재사용), `--reuse-truth-from`(정답 추출·천장 재사용), `--retrieval emb|tfidf`, `--match emb|char`, `--no-ceiling`.
 
-| 단계 | 스크립트 | 하는 일 | 출력 |
-|---|---|---|---|
-| ⓪ 교정 (선택) | clean.py | 자동 자막의 인식 오류만 최소로 고침 | _clean/<split>.jsonl |
-| ① 추출 | extract.py | 발화를 질문 상황·입장·특징·결과·가치·근거 등급·일화로 분해. 꼬리표 목록은 읽으며 자람 | extract.jsonl, tags.json |
-| ② 상자 | build.py | 입장 상자 ST-0001…, 일화 상자 EP-0001…, 공유 점(대상·특징·결과·가치) | graph.json, sheet_*.csv |
-| ③ 공리 | check.py | A02·A03·A04·A05·A09·A11·A12·A13·A16·A17·A18·A19 + 구절 원문 일치(G1) | check.md, violations.csv |
-| ④ 통계 | stats.py | 칸 채움 비율, 꼬리표 수렴 곡선, 근거 등급, 역량 질문 자동 점검 | stats.md, tag_growth.csv |
-| ⑤ 답변 | answer.py | Holdout 질문에 B0(소개만)·B1(원문 발췌)·O1(관계도 근거)로 트윈 답 생성 | answers.jsonl, prompts_sample.md |
-| ⑥ 비교 | compare.py | 실제 답과 트윈 답을 같은 추출기로 분해해 찬반·특징·가치·일화를 맞댐, Retest 천장 | compare.md |
-| 합치기 | merge.py | 꼬리표를 뜻이 같은 것끼리 묶어 코드북 제안 → 사람이 고쳐 적용 | merge_proposal.csv |
+---
 
-결과는 `experiments/runs/ontology/<run>/`에 쌓입니다.
+## 3. 최종 결과 (pilot4)
 
-## 사람이 볼 것
+출처: `runs/ontology/pilot4/stats.md`, `compare.md`
+
+- 발화 381개 → 입장 상자 651개, 일화 상자 525개. 입장이 하나 이상 나온 발화 89%
+- 칸 채움: 특징 A 93%, 결과 C 65%, 가치 V 78%. 가치 근거 등급은 추론 324, 직접 진술 182
+- Holdout 50문항: 대상 맞음 O1 0.71 · B1 0.67 · B0 0.68, 가치 겹침 O1 0.32 · B1 0.32 · B0 0.26. 조건 간 차이는 모두 95% 구간이 0을 지남
+
+---
+
+## 4. 사람이 볼 것
 
 1. `sheet_코딩.csv`, `sheet_꼬리표.csv` — 코딩 시트와 같은 열 순서. 모델 초안을 시트에서 검토하고, 꼬리표를 합치거나 지운 뒤 '꼬리표' 탭을 CSV로 내려받아 `--tags`로 다시 돌리면 그 목록에서 시작합니다.
 2. `stats.md` — 칸이 너무 비는지(특히 특징 A), 꼬리표가 수렴하는지.
-3. `check.md` — G1(구절을 지어냄)이 많으면 추출 프롬프트(common.py)를 고칩니다.
+3. `check.md` — G1(구절을 지어냄)이 많으면 추출 프롬프트(`common.py`)를 고칩니다.
 4. `compare.md` — O1이 B1보다 나은지, 일화를 지어내는지.
+5. `borrow_trace.jsonl` — O2·O3를 돌렸을 때 문항마다 무엇을 모으고 어떻게 정했는지.
 
 정답 비교용으로 발화 10~15개는 모델 초안을 보기 전에 직접 코딩해 두세요(코딩 시트 '일치도' 탭).
 
-## 비용(대략)
+---
 
-DeepSeek 기준: 30발화 시험은 호출 약 30 + 60 + 80회, Train 전체 + Holdout 50은 약 380 + 150 + 200회.
+## 5. 새 질문에 답하기 — 3-Layer 구조 (`borrow.py`)
 
-## 한계
+> **핵심 아이디어** — 다른 사람의 답변을 그대로 가져오지 않는다. 먼저 P01과 다른 사람들의 판단 방식이 얼마나 비슷한지 재고(Similarity), 새 대상에 대한 다른 사람들의 **인식 특징만** 모은 뒤(Perception Borrowing), 그 특징을 **P01 자신의 과거 판단 기록**에 연결해 답한다(Personal Decision).
 
-- 한 사람 자료라 A13(2명 이상 공유)과 비슷한 사람 빌리기(조건 D·E)는 아직 시험할 수 없습니다.
-- 특질·동기·지향·상황별 방침 상자는 이번 파일럿에서 뽑지 않습니다(입장·일화만).
-- 비교의 찬반 일치는 '첫 입장'끼리만 봅니다. 입장이 여러 개인 답은 손으로 확인이 필요합니다.
+예시: P01에게 "한정판 운동화 어때요?"라고 묻는다. P01은 한정판 운동화에 대해 말한 기록이 없다. 아래 예시의 P02·P03·P04 기록은 `--selftest`에 넣은 설명용 데이터입니다.
 
+### 5.0 전체 흐름
 
-## 설계표 v0.4 반영 (2026-11-23)
+```mermaid
+flowchart TD
+    Q["새 질문<br/>한정판 운동화 어때요?"]
+    K{"P01 본인 상자 중<br/>질문과 아주 가까운 것이 있나?"}
+    O["빌리지 않음<br/>본인 근거로 답 (O1과 같음)"]
+    S["Layer 1 · Similarity<br/>P01과 다른 사람은 얼마나 비슷한가"]
+    P["Layer 2 · Perception Borrowing<br/>다른 사람들은 이 대상을 어떤 특징 A로 보나"]
+    D["Layer 3 · Personal Decision<br/>P01은 그 특징을 어떻게 판단했나"]
+    A["답한다 / 단서를 달아 답한다 / 보류한다"]
 
-| 파일 | 바뀐 것 |
-|---|---|
-| common.py | 추출 프롬프트 v2.1: 결과(C) 꼬리표에 Schwartz 가치의 이름이나 뜻을 그대로 쓰지 않고 value로 보냄 (A19) |
-| merge.py | C 칸 합치기 설명에 같은 규칙 |
-| check.py | A13을 특징·결과에만 적용(가치는 Schwartz 칸이 처음부터 클래스), A19 검사 추가(C 꼬리표에 가치 이름이 들어가면 보고) |
-| compare.py | "결과 겹침"(C 꼬리표 자카드) 지표 추가 |
-
-graph.json에서 상자의 `hasValue`는 지금 본인 말(정리된 말)이고 Schwartz 칸은 `schwartz`에 있습니다. 설계표 v0.4 기준으로는 Schwartz 칸이 hasValue, 본인 말은 R24(phrase/valueWords)에 해당합니다. OWL로 옮길 때 이 대응으로 바꿉니다.
-
-
-## v3 (2026-11-23, 파일럿3 진단 반영)
-
-**실행 환경**: 모든 단계를 `.venv-st/bin/python`으로 실행합니다. answer·compare가 e5 임베딩을 쓰고, `.venv`(Python 3.14)로 실행하면 시작할 때 멈춥니다(`embed.require_st`). 일부러 예전 방식으로 돌릴 때만 `--retrieval tfidf --match char` 또는 `EMBED_ALLOW_TFIDF=1`.
-
-| 파일 | 바뀐 것 | 이유 (파일럿3) |
-|---|---|---|
-| answer.py | B1 발췌와 O1 상자를 모두 e5(query:/passage:)로 찾음 (`--retrieval`) | 문자 TF-IDF가 "영어 공부" 질문에 명품백·상사 폭언 상자를 가져옴 |
-| answer.py | O1의 "[자주 지키는 가치] 자기주도(287)…" 줄 삭제, 상자 가치에 근거 등급(직접/추론) 표시 | 매 문항 같은 가치를 밀어 넣어 O1이 '최빈 가치 찍기'와 비슷해짐 |
-| answer.py | 말투 메모에서 자막 오류 문장 제거 (`clean_style`) | "자막 오류로 알아보기 어려운…", "'예 아'"가 트윈에게 전달됨 |
-| compare.py | 대상·일화 맞추기를 e5 코사인으로, 기준값은 무관한 쌍의 95번째 백분위수 (`--match`) | 문자 유사도는 "영어"와 "외국어"를 다르게 봄 |
-| compare.py | 가치 겹침을 정답 가치가 직접 진술인 문항 / 추론뿐인 문항으로 나눠 보고 | 정답 가치의 64%가 추론이라 지표가 흔들림 |
-| compare.py | 조건 간 차이를 같은 문항끼리 짝지어 95% 부트스트랩 구간으로 | 평균만으로는 차이가 우연인지 알 수 없음 |
-| compare.py | 추출과 채점 분리: `--rescore`(LLM 호출 없이 다시 채점), `--reuse-truth-from`(정답 추출·천장 재사용) | 같은 정답을 다시 뽑으면 비교가 흔들리고 비용도 듦 |
-| run_pilot.py | `--copy-extract-from`, `--reuse-truth-from`, `--retrieval`, `--match`, 시작할 때 환경 점검 | |
-
-```bash
-# 1) 파일럿3을 새 채점 방식으로만 다시 보기 (LLM 호출 없음)
-.venv-st/bin/python experiments/ontology/compare.py --run pilot3 --clean --ceiling --rescore
-
-# 2) 파일럿4: 추출은 파일럿3 것 그대로, 답 생성(150회)과 비교(트윈 답 150회)만 새로
-.venv-st/bin/python experiments/ontology/run_pilot.py --run pilot4 --copy-extract-from pilot3 \
-    --stages build,check,stats,answer,compare --n 50 --clean --reuse-truth-from pilot3
+    Q --> K
+    K -->|"예"| O
+    K -->|"아니오"| S --> P --> D --> A
 ```
+
+입구에서 먼저 두 가지를 봅니다. 본인 상자 중 질문과 e5 유사도가 0.90 이상인 것이 있으면 이미 아는 대상이라 빌리지 않습니다. 비교 인물의 관계도가 없어도 빌리지 않습니다. 두 경우 모두 O2·O3는 O1과 같은 근거로 돌아가고, `borrow_trace.jsonl`에 `known` / `no_others`로 남습니다.
+
+| 레이어 | 핵심 질문 | 결과물 |
+|---|---|---|
+| Similarity | 누가 P01과 판단 방식이 비슷한가? | 사람별 유사도 점수 |
+| Perception Borrowing | 새 대상은 어떤 특징으로 인식되는가? | 특징(A)별 가중 투표 비율 |
+| Personal Decision | P01은 그 특징을 어떻게 판단했는가? | 답한다 / 단서를 달아 답한다 / 보류한다 |
+
+세 레이어는 역할이 다릅니다. 첫째는 **사람**을 비교하고, 둘째는 **대상의 특징**을 모으며, 셋째는 **P01 자신의 판단**을 적용합니다.
+
+### 5.1 Layer 1 — Similarity: P01과 다른 사람들은 얼마나 비슷한가
+
+**목적.** 다른 사람의 기록을 모두 같은 무게로 쓰지 않기 위해, 사람마다 "P01과 얼마나 비슷한가" 점수를 만듭니다. **가장 비슷한 한 명을 고르는 게 아니라, 다음 레이어에서 각 사람의 표에 줄 무게를 만드는 단계**입니다.
+
+**비교할 상자 찾기 (짝).** P01의 입장 상자마다 상대의 상자 중 하나를 짝으로 고릅니다. 짝이 되는 길은 두 가지입니다.
+
+- **경로 A — 같은(가까운) 대상.** 두 대상 이름을 Sentence-BERT(e5, `intfloat/multilingual-e5-small`)로 임베딩해 잰 코사인 similarity가 0.88 이상이면 같은 대상으로 봅니다. 파일럿을 돌려 보니 정말 관련 없는 대상끼리의 유사도(similarity)가 상위 5%에서 0.86이 나왔습니다. 한국어 문장은 관련 없어도 similarity가 높게 나오는 경우가 있어서, 0.86보다 조금 높은 0.88로 정했습니다(출처: `pilot4/compare.md`).
+- **경로 B — 대상은 달라도 이유가 겹침.** P01 "유행하는 옷"과 P02 "세일 충동구매"는 대상이 다르지만, 둘 다 "오래가지 않는다 → 쓸모가 금방 끝난다"는 같은 A·C 꼬리표를 댔습니다. 이것도 짝으로 칩니다.
+
+후보가 여럿이면 (대상 유사도 + 이유 겹침)이 가장 큰 상자 하나를 짝으로 씁니다.
+
+> **E5와 코사인 유사도의 역할** — E5는 문장을 뜻을 담은 숫자 벡터로 바꾸는 임베딩 모델이고, 코사인 유사도는 두 벡터가 얼마나 같은 방향인지 재는 공식입니다. E5가 벡터를 만들고, 코사인이 둘을 비교합니다.
+
+**세 가지를 비교합니다.**
+
+| 비교 요소 | 확인하는 것 | 계산 |
+|---|---|---|
+| ① 찬반(Stance) 일치 | 짝끼리 찬반이 같은가 | 같으면 1, 한쪽이 '조건부'면 0.5, 반대면 0 → 짝 평균 |
+| ② 이유(A·C) 겹침 | 짝끼리 특징·결과 꼬리표가 얼마나 겹치나 | 꼬리표 집합의 자카드(겹친 수 ÷ 합친 수) → 짝 평균 |
+| ③ 가치(V) 겹침 | 가치 구성이 닮았나, 그 가치를 믿을 수 있나 | 아래 |
+
+**가치 겹침 계산.**
+
+1. 사람마다 입장 상자의 가치 칸을 Schwartz 10칸으로 세어 가치 분포를 만듭니다. 발화 수가 아니라 **입장 상자 수**로 세고, 가치 칸이 빈 상자는 빼며, 두 칸이 붙은 상자는 양쪽에 셉니다.
+2. 두 분포의 **비중이 얼마나 닮았는지**를 코사인 유사도로 잽니다. 여기서는 Sentence-BERT를 쓰지 않습니다. 가치는 이미 10칸으로 분류돼 있어 같은 칸이면 같은 가치이기 때문입니다.
+3. 사람마다 가치 근거 무게의 평균을 냅니다(직접 진술 1, 관찰 0.75, 추론 0.5). 두 사람 중 **낮은 쪽**을 2에 곱합니다. "둘이 같은 가치"라는 말은 덜 확실한 쪽만큼만 확실하기 때문입니다.
+
+**사람 유사도.**
+
+```math
+\text{Similarity}(P01, P_i) = 0.4\,S_{\text{stance}} + 0.3\,S_{\text{reason}} + 0.3\,S_{\text{value}}
+```
+
+짝이 하나도 없어 ①을 잴 수 없는 사람은 ②를 상자 전체의 A·C 꼬리표 분포 코사인으로 대신 재고, (② + ③) ÷ 2를 쓰되 0.30("낮음")을 넘지 못하게 합니다. 같은 가치에서도 다른 입장이 나올 수 있으므로, 가치만으로 높은 유사도를 받지 않게 하려는 것입니다.
+
+```mermaid
+flowchart TD
+    P01["P01의 입장 상자"]
+    PI["P02 · P03 · P04의 입장 상자"]
+    T["짝 찾기<br/>경로 A: 대상 e5 유사도 0.88 이상<br/>경로 B: A·C 꼬리표 겹침"]
+    S1["① 찬반 일치"]
+    S2["② 이유 A·C 겹침"]
+    S3["③ 가치 분포 코사인<br/>× 낮은 쪽 근거 무게"]
+    W["0.4 · ① + 0.3 · ② + 0.3 · ③<br/>짝이 없으면 상한 0.30"]
+    OUT["사람별 유사도<br/>→ Layer 2의 표 무게"]
+
+    P01 --> T
+    PI --> T
+    T --> S1
+    T --> S2
+    P01 --> S3
+    PI --> S3
+    S1 --> W
+    S2 --> W
+    S3 --> W
+    W --> OUT
+```
+
+**예시 결과 (`--selftest`, `judg_val`).** P02 높음(찬반·이유가 같고 가치 '안전'도 같지만 P01 쪽이 추론이라 절반), P03 중간(찬반은 같고 이유가 일부 겹침, 가치는 다름), P04 낮음(함께 말한 대상이 없고 가치만 같음).
+
+### 5.2 Layer 2 — Perception Borrowing: 새 대상은 어떤 특징으로 보이나
+
+**목적.** P01이 말한 적 없는 대상에 대해, 다른 사람들의 기록에서 그 대상의 **특징(A)**을 모읍니다. **다른 사람의 찬반은 빌리지 않습니다.** P03이 한정판 운동화에 찬성했더라도 그 찬성은 가져오지 않고, "희소성"이라는 특징만 투표에 씁니다.
+
+**투표 방식.**
+
+1. **표를 모은다** — 다른 사람들의 입장 상자 중 특징 A가 있는 상자를, 질문과의 e5 코사인 유사도 순으로 12개까지 고릅니다. 상자 하나가 표 한 장입니다.
+2. **표에는 특징만 적힌다** — "한정판 운동화 → 일시성", "한정판 운동화 → 희소성"처럼 그 상자의 A 꼬리표만.
+3. **표마다 무게를 단다** — 질문과 가까운 상자일수록, P01과 비슷한 사람의 상자일수록 무겁습니다.
+
+```math
+\text{VoteWeight}_j = \text{QuestionRelevance}_j \times \text{Similarity}(P01, P_{\text{owner}(j)})
+```
+
+4. **특징별로 합쳐 비율을 본다** — 같은 특징의 무게를 더해 전체에서 차지하는 비율을 냅니다.
+
+| 사람 | 질문과 가까운 상자 | 특징 A (투표 내용) | 찬반 (빌리지 않음) | 사람 유사도 |
+|---|---|---|---|---|
+| P02 | 한정판 운동화 · "유행 지나면 그냥 신발" | 일시성 | 반대 | 높음 |
+| P03 | 한정판 운동화 · "구하기 어려워서 오래 간직" | 희소성 | 찬성 | 중간 |
+| P04 | 한정판 시계 · "갈수록 귀해져요" | 희소성 | 찬성 | 낮음 |
+
+예시 결과: **일시성 56% / 희소성 44%.** "한정판 운동화는 일시적이다"라는 결론이 아니라, P01과의 유사도와 질문 관련성으로 가중해 모았을 때 일시성이 조금 더 많이 나타났다는 뜻입니다. 이 레이어의 결과물은 **새 대상에 대한 인식 특징의 분포**이지, P01의 찬반이 아닙니다.
+
+| 가져오는 정보 | 사용 여부 |
+|---|---|
+| 특징 A | 투표 내용으로 사용 |
+| 다른 사람의 찬반 | 사용하지 않음 |
+| 다른 사람의 가치 V | 투표 내용으로 사용하지 않음 (Layer 1 유사도에만) |
+| 다른 사람의 일화·답변 | 사용하지 않음 |
+| 사람 유사도 | 투표 무게로 사용 |
+
+결과 C는 Layer 1에서 A와 함께 이유 겹침을 재는 데 쓰고, 투표 항목은 A 꼬리표뿐입니다.
+
+```mermaid
+flowchart TD
+    Q["새 질문<br/>한정판 운동화"]
+    B["다른 사람들의 입장 상자<br/>특징 A가 있는 것"]
+    R["질문 관련성<br/>질문 ↔ 상자 e5 코사인, 상위 12개"]
+    SIM["작성자의 사람 유사도<br/>Layer 1"]
+    V["표 = 상자의 A 꼬리표만"]
+    W["표 무게 = 질문 관련성 × 사람 유사도"]
+    SUM["특징별 무게 합 → 비율"]
+    RES["예: 일시성 56% / 희소성 44%"]
+
+    Q --> R
+    B --> R
+    R --> V
+    V --> W
+    SIM --> W
+    W --> SUM --> RES
+```
+
+### 5.3 Layer 3 — Personal Decision: P01은 그 특징을 어떻게 판단했나
+
+**목적.** Layer 2의 특징은 다른 사람들의 인식입니다. 이제 그 특징을 P01 자신의 과거 판단 기록에 연결합니다. **P01이 직접 찬반을 표현한 상자만 판단 규칙으로 씁니다.** 찬반 근거가 '추론'인 상자는 규칙으로 쓰지 않습니다(짐작 위에 짐작을 쌓지 않음). 규칙은 질문과 가까운 상자에 한정하지 않고 P01의 모든 입장 상자에서 같은 특징을 찾습니다.
+
+| 요소 | 의미 | 이 레이어에서의 역할 |
+|---|---|---|
+| A (특징) | 대상이 어떤 것인가 | 투표 결과와 P01 기록을 잇는 단서 |
+| C (결과) | 그래서 나에게 무엇이 생기나 | P01 판단 이유의 맥락 (규칙에 함께 표시) |
+| V (가치) | 왜 중요한가 | Layer 1의 사람 유사도에만 씀. 찬반 자체가 아님 |
+| Stance (찬반) | 실제 입장 | **P01이 그 특징에 대해 직접 표현한 판단** |
+
+실제 판단은 A·C·V가 아니라 **Stance**입니다. A와 C는 판단의 내용과 근거를, V는 그 뒤의 가치 지향을 설명합니다.
+
+**답하는 방식.**
+
+| 조건 | 답하는 방식 | 이유 |
+|---|---|---|
+| 가장 많이 나온 특징에 대한 P01의 판단 기록이 없음 | **보류한다** | 직접적인 판단 근거가 없음 |
+| 같은 특징에 대한 P01 기록이 찬반으로 엇갈림 (다수 쪽이 0.75 미만) | **단서를 달아 답한다** | 본인 기록이 한 방향이 아님 |
+| 가장 많이 나온 특징의 비율이 0.60 미만 (인식이 갈림) | **단서를 달아 답한다** | 대상을 보는 눈이 사람마다 다름 |
+| 위에 해당하지 않음 | **답한다** | 외부 인식과 P01의 직접 판단이 함께 뒷받침 |
+
+```mermaid
+flowchart TD
+    A["Layer 2 결과<br/>일시성 56% / 희소성 44%"]
+    B["P01이 직접 찬반을 말한 상자에서<br/>같은 특징 찾기"]
+    C{"가장 많이 나온 특징에<br/>P01 규칙이 있나?"}
+    E{"P01 규칙이 한 방향이고<br/>인식 비율이 0.60 이상인가?"}
+    F["보류한다<br/>단정하지 않고 조건을 말하거나 되묻기"]
+    G["단서를 달아 답한다<br/>~라면 ..."]
+    H["답한다<br/>P01 규칙대로"]
+
+    A --> B --> C
+    C -->|"아니오"| F
+    C -->|"예"| E
+    E -->|"아니오"| G
+    E -->|"예"| H
+```
+
+**예시.** P01 기록 ST-0001 "유행하는 옷은 안 사요. 한철 지나면 못 입거든요"(일시성 → 쓸모가 끝남 → 반대, 직접 진술)가 있고, 희소성에 대한 기록은 없습니다. 가장 많이 나온 일시성에는 규칙이 있지만 인식이 갈렸으므로(56%) **단서를 달아 반대**합니다. 답의 예(설명용):
+
+> "한정판이요? 저는 잘 안 살 것 같아요. 지금은 귀해 보여도 유행 지나면 한철이잖아요. 다만 오래 간직하려고 사는 거라면 얘기가 좀 다르겠네요."
+
+다른 사람의 찬반을 P01의 입장으로 바꿔 말한 것이 아니라, 다른 사람들에게서 얻은 특징을 P01의 직접 판단 기록이 있는 부분에만 적용한 것입니다.
+
+**O2 프롬프트 블록.** `[본인 판단 규칙 · P01의 기록]` (특징마다 본인 기록 수와 찬반 개수, 질문과 가까운 예 2개) → `[대상 인식 · 다른 사람 · 빌림]` (특징별 비율, 사람별 유사도 이름표, 본인 규칙 유무) → `[확신]` → `[지시]` (찬반과 이유는 본인 규칙에서만, 다른 사람의 찬반·가치·일화는 쓰지 말 것).
+
+### 5.4 세 레이어를 연결한 구조
+
+```mermaid
+flowchart TB
+    subgraph INPUT["입력"]
+        Q["새 질문"]
+        DB["P01과 다른 사람들의 입장 상자"]
+    end
+
+    subgraph L1["Layer 1 · Similarity"]
+        MATCH["짝 찾기<br/>같은 대상 · 겹치는 A·C"]
+        ST["찬반 일치"]
+        AC["이유 A·C 겹침"]
+        VAL["가치 분포 코사인 × 근거 무게"]
+        SIM["사람별 유사도"]
+        MATCH --> ST
+        MATCH --> AC
+        ST --> SIM
+        AC --> SIM
+        VAL --> SIM
+    end
+
+    subgraph L2["Layer 2 · Perception Borrowing"]
+        REL["질문 ↔ 상자 관련성"]
+        ATTR["A 특징만 표로"]
+        WEIGHT["질문 관련성 × 사람 유사도"]
+        DIST["특징별 가중 투표 비율"]
+        REL --> ATTR --> WEIGHT --> DIST
+    end
+
+    subgraph L3["Layer 3 · Personal Decision"]
+        OWN["P01이 직접 말한 찬반 기록"]
+        RULE["인식 분포와 P01 규칙 대조"]
+        ANSWER["답한다 / 단서 / 보류"]
+        OWN --> RULE --> ANSWER
+    end
+
+    DB --> MATCH
+    DB --> VAL
+    Q --> REL
+    DB --> REL
+    SIM --> WEIGHT
+    DIST --> RULE
+    DB --> OWN
+```
+
+| 데이터 | Layer 1 · Similarity | Layer 2 · Perception Borrowing | Layer 3 · Personal Decision |
+|---|---|---|---|
+| 대상 | 짝 찾기(경로 A) | 질문과 가까운 상자 찾기 | — |
+| A (특징) | 이유 겹침 | **투표 내용** | P01 규칙과 연결 |
+| C (결과) | 이유 겹침 | 쓰지 않음 | 규칙의 맥락 |
+| V (가치) | **가치 겹침** | 쓰지 않음 | 찬반으로 보지 않음 |
+| Stance (찬반) | **찬반 일치** | 다른 사람 것은 쓰지 않음 | **P01의 직접 판단 적용** |
+| 사람 유사도 | 계산 | **표 무게** | 쓰지 않음 |
+
+### 5.5 평가
+
+- **사람 찾기 기준 비교 (`--sim-mode`)**: `judg`(찬반 + 이유), `judg_val`(찬반 + 이유 + 가치, 기본), `val`(가치만). 셀프테스트에서는 `val`이 한정판 운동화를 직접 말한 P03을 빼 버려 인식 갈림 신호가 사라졌습니다.
+- **무엇을 빌릴지 비교**: O2(대상 인식만) vs O3(찬반 통째) vs O1(본인만) vs B1(원문). Holdout에서 찬반 일치·이유 겹침·근거 없는 일화로 봅니다. 핵심 비교는 O2와 O3입니다.
+- **보류가 제대로 작동하는가**: 근거가 없을 때 무리하게 답하지 않는지 따로 봅니다.
+
+### 5.6 설정값 (`borrow.CFG`)
+
+모두 **출발값(근거 없는 가정)**입니다. 실행 때 값이 `answer_meta.json`에 남습니다.
+
+| 항목 | 값 | 상태 |
+|---|---|---|
+| 같은 대상 판정 (e5) | 0.88 | 무관한 대상끼리 상위 5% = 0.863 (pilot4) 참고 |
+| 이미 아는 대상 판정 (e5) | 0.90 | 임의 |
+| 질문과 가까운 후보 상자 수 | 12 | 임의 |
+| 사람 유사도 비중 (찬반 / 이유 / 가치) | 0.4 / 0.3 / 0.3 | 임의 |
+| 가치 근거 무게 (직접 진술 / 관찰 / 추론) | 1 / 0.75 / 0.5 | 순서만 근거 있음, 간격은 임의 |
+| 짝이 없을 때 사람 유사도 상한 | 0.30 | 임의 |
+| 인식이 한쪽으로 모였다고 볼 비율 | 0.60 | 임의 |
+| P01 규칙이 한 방향이라고 볼 비율 | 0.75 | 임의 |
+| 유사도 이름표 경계 (높음 / 중간) | 0.66 / 0.33 | 0~1을 셋으로 나눔, 거르기에는 안 씀 |
+| 문자 유사도로 돌릴 때 문턱 (이미 앎 / 같은 대상) | 0.60 / 0.45 | 셀프테스트용 |
+
+숫자를 근거 있게 바꾸는 방법(제안): ① 짐작한 가치 30~50개를 원문과 대조해 맞는 비율을 근거 무게로 쓰기, ② 값을 바꿔도 사람 순위·확신이 흔들리지 않는지 민감도 분석, ③ Holdout에서 찬반을 가장 잘 맞히는 설정 고르기(문항이 적으면 우연에 맞춘 값을 고를 위험).
+
+---
+
+## 6. 한계
+
+- 데이터에 P01 한 사람뿐이라 A13(2명 이상 공유)과 5절의 빌리기는 실제 데이터로 시험하지 못했습니다. `borrow.py --selftest`(상자 7개, 문자 유사도)로 논리만 확인했고, e5 문턱값은 아직 실제로 돌려 보지 않았습니다.
+- 특질·동기·지향·상황별 방침 상자는 뽑지 않습니다(입장·일화만).
+- 판정 점수의 본인 천장과 정보 없는 조건(G0·B0)의 점수가 비슷해, 지금 지표로는 조건 차이를 가르기 어렵습니다(`experiments/results/perf_report.md`).
+- 예시 페이지와 셀프테스트의 P02·P03·P04 발화는 설명용으로 지어낸 것입니다.
+
+## 참고문헌
+
+- Etudo, U., & Yoon, V. Y. (2024). Ontology-based information extraction for labeling radical online content using distant supervision. *Information Systems Research*, 35(1), 203–225.
+- Gutman, J. (1982). A means-end chain model based on consumer categorization processes. *Journal of Marketing*, 46(2), 60–72.
+- Schwartz, S. H. (1992). Universals in the content and structure of values. *Advances in Experimental Social Psychology*, 25, 1–65.
+- Wang, L., et al. (2024). Multilingual E5 text embeddings: A technical report. arXiv:2402.05672.

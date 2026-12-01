@@ -34,6 +34,9 @@ def main():
     ap.add_argument("--no-ceiling", action="store_true", help="Retest 천장 계산 생략")
     ap.add_argument("--retrieval", default="emb", choices=["emb", "tfidf"], help="answer: B1·O1 근거 찾기")
     ap.add_argument("--match", default="emb", choices=["emb", "char"], help="compare: 대상·일화 맞추기")
+    ap.add_argument("--conds", default="B0,B1,O1", help="answer: 만들 조건 (O2·O3는 --others 필요)")
+    ap.add_argument("--others", default="", help="answer: 다른 사람 관계도 run 이름들(쉼표) — O2·O3용")
+    ap.add_argument("--sim-mode", default="judg_val", choices=["judg", "judg_val", "val"], help="answer: 비슷한 사람 찾기 기준")
     ap.add_argument("--copy-extract-from", default="", help="이 run의 extract.jsonl을 복사해 추출을 건너뜀")
     ap.add_argument("--reuse-truth-from", default="", help="compare: 정답 추출·천장 행을 이 run에서 가져옴")
     a = ap.parse_args()
@@ -59,7 +62,8 @@ def main():
         "build": ["build.py", "--run", a.run],
         "check": ["check.py", "--run", a.run],
         "stats": ["stats.py", "--run", a.run],
-        "answer": ["answer.py", "--run", a.run, "--n", str(a.n), "--k", str(a.k), "--retrieval", a.retrieval] + c,
+        "answer": ["answer.py", "--run", a.run, "--n", str(a.n), "--k", str(a.k), "--retrieval", a.retrieval,
+                   "--conds", a.conds, "--sim-mode", a.sim_mode] + (["--others", a.others] if a.others else []) + c,
         "compare": ["compare.py", "--run", a.run, "--match", a.match] + c + ([] if a.no_ceiling else ["--ceiling"])
                    + (["--reuse-truth-from", a.reuse_truth_from] if a.reuse_truth_from else []),
     }
