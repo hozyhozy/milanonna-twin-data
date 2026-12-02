@@ -117,6 +117,15 @@
 - v2: 추출 프롬프트(A·C·V 경계, 가치 words/phrase 분리, 근거 등급 찬반·가치 분리, trait_cues, 말투 메모 규칙), derived → 질문 상황 '알 수 없음', clean.py(자막 최소 교정, 유사도 0.75 미만 거절), merge.py(코드북 제안·적용), compare v2(대상 맞춘 찬반, 일화 재사용/근거 없음 구분, Retest 천장)
 - 2026-11-22: docs/파일럿1_2_비교.html (파일럿 1·2 비교 보고 페이지)
 
+## 2026-12-02 — FitTwin 중간 발표판 T1–T6 (P01·P02, 덱 v3)
+
+- 12/02 파일럿에서 빌린 쪽(O2)이 본인만 쓴 쪽(O1)보다 낮았던 원인(꼬리표가 작은 차이로 갈라져 겹침이 우연에 가까움, 빌린 문장이 판단을 흔듦)에 맞춰 설계를 바꿈
+- 계산 단위를 꼬리표·클래스 → **도메인별 속성 범주 + 방향**(양극 척도, 반대말은 같은 범주의 −쪽)으로. 범주는 LLM 초안 → 사람 확정(v1)
+- T6: Stage 0 대상 계층(대상 → 종류 → 분야), Layer 1 같은 대상 짝의 속성 일치 + 가치(찬반 제외), Layer 2 대상 계층 관련도로 투표(숫자만, 문장 안 넘김), Layer 3 HB 보정(닮은 사람 평균을 사전값으로) + 다속성 합산(Fishbein)
+- 새 파일: prep_anon.py, codebook.py, assign.py, infer_t6.py, eval_t6.py, forms.py, run_mid.py. 바꾼 파일: ftcommon.py, extract_stances.py, graph.py, mock_data.py(--tied). 기존 T7·평가 2 파이프라인은 그대로 돎
+- 사람 라벨링 양식 4개(코드북 검토 · Holdout 정답 확인 · 속성 범주 배정 확인 · 추출 코딩). 모의 자료로 전 단계와 채점 흐름 점검 (수치는 형식 점검용)
+- data/influencers/ 를 .gitignore 에 추가 (자막 답 원문)
+
 ## 2026-12-01 — FitTwin 코드 (experiments/fittwin): 덱 MECOL_FitTwin_DSR_v2 설계 반영
 - 기존 P01 파일럿은 그대로 두고 새 폴더에 여러 인플루언서용 파이프라인 추가: extract_stances(T1·T2, 협찬·Train 밖 제외) → promote(T3·T4, 임베딩 후보 + LLM 판정 + 2명 승격) → graph(T5, n-ary 상자 + 공리 N1–N7) → brand_map(T7, 브랜드 지도·다층 일치도) → tune(MR7, 개발 구간에서 파라미터) → infer(T6, Layer 1–3, 제거 조건 O1-list/noborrow/Vonly) → baselines(최다 범주·G3·B0·B1) → eval2(macro-F1·커버리지·확신별 정확도·짝지은 부트스트랩, H2f)
 - Layer 2 투표는 특징(A) 클래스만 기록하고 찬반은 빌리지 않음. 찬반은 Layer 3의 본인 점수 β̂에서만

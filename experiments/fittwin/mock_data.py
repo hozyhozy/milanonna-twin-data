@@ -58,6 +58,8 @@ def main():
     ap.add_argument("--utts", type=int, default=45)            # 한 사람당 Train 발화 구간 수
     ap.add_argument("--brands", type=int, default=24)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--tied", action="store_true",
+                    help="대상마다 특징 1–2개를 고정 (80%는 그 특징으로 말함) — 대상만 보고 특징을 추론하는 T6 점검용")
     a = ap.parse_args()
     r = random.Random(a.seed)                                   # 같은 seed면 같은 자료
     out = os.path.join(run_dir(a.run), "data")
@@ -72,12 +74,13 @@ def main():
         persons[pid] = {"pseudonym": f"인물{i + 1}", "intro": f"인물{i + 1}은 {'패션·리빙' if i % 2 == 0 else '뷰티·패션'} 분야 유튜버입니다."}
     write_json(os.path.join(out, "persons.json"), persons)
 
+    tie = {t: r.sample(list(FEATURES), 2) for ts in TOPICS.values() for t in ts}   # --tied: 대상 → 대표 특징 2개
     utts = []
     for pid, beta in betas.items():
         for j in range(a.utts):
             cat = r.choice(list(TOPICS))                        # 대상 범주
             topic = r.choice(TOPICS[cat])                       # 대상
-            f = r.choice(list(FEATURES))                        # 이 발화에서 말하는 특징 하나
+            f = r.choice(tie[topic]) if (a.tied and r.random() < 0.8) else r.choice(list(FEATURES))   # 이 발화에서 말하는 특징 하나
             forms, cons, val, eff = FEATURES[f]
             form = r.choice(forms)                              # 같은 특징의 여러 표현 중 하나
             pol = {"지지": "찬성", "조건부": "조건부", "거절": "반대"}[stance_of(beta, [f], r, 0.3)]

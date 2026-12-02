@@ -1,0 +1,227 @@
+"""T6 처음 보는 대상 추론 — 중간 발표판 (덱 v3 Figure 5: Stage 0 + Layer 1–3). eval_t6.py 가 불러 쓴다.
+
+질의 = 한 사람(P) × 대상 하나 (대상 이름 · 종류 · 도메인). 인터뷰 자료라 브랜드 대신 Holdout 답에 나온 대상을 질의로 쓴다.
+
+Stage 0  질의 대상을 대상 계층에 놓기: 대상 → 종류 → 분야(도메인). 이름 비교에만 임베딩(e5)을 쓴다.
+Layer 1  사람 유사도 Sim(P,Q | 도메인)
+           짝짓기: 같은 도메인에서 같은 대상·종류를 둘 다 말한 상자끼리 짝
+           S_A = 짝끼리 같은 속성 범주·같은 방향을 봤는가의 평균 (짝이 없으면 속성 언급 분포 코사인, 상한 pair_cap)
+           S_V = Schwartz 가치 분포 코사인 (추론 가치 0.5배)
+           Sim = max(λ, w_A·S_A + w_V·S_V)  — 찬반 일치는 넣지 않는다
+Layer 2  속성 인식 투표 (대상 계층 관련도: 같은 대상 1.0 · 같은 종류 0.5 · 같은 도메인 0.25)
+           상자의 '속성 범주 + 방향'만 기록 — 찬반·원문 문장은 넘기지 않는다
+           표 무게 = 관련도 × Sim(P, 상자 주인) (본인 상자는 ×1)
+           → π(f) 속성 비중, m(f) 방향 가중평균 (−1 … +1)
+Layer 3  본인 판단 (다속성 태도 모형: U = Σ π(f)·m(f)·β̂(P,f))
+           본인 평가 e = 상자 찬반 점수 × 방향 (그 속성의 + 쪽을 얼마나 좋게 보나)
+           β̂(P,f) = (n·본인 평균 + κ·사전값) / (n + κ)
+           사전값: O1 은 0 (본인 것만), O2-HB 는 같은 도메인 닮은 사람들의 평균 (Sim × 상자 수 가중)
+           c = Σ π(f)·n/(n+κ) 본인 근거 비중 → 확신 (답 / 단서 / 보류)
+
+조건
+  MAJ          본인 Train 최다 찬반 (바닥선)
+  O1           본인 온톨로지만: 본인 상자로만 투표, 사전값 0
+  O2-HB        제안: 모두의 상자로 투표(Sim 가중), 근거 적은 속성만 닮은 사람 쪽으로 보정
+  O2-HB-Vonly  Sim 을 가치(S_V)로만
+  O2-HB-flat   속성 범주 대신 꼬리표 임베딩 군집 (계층·방향·공리 없음)
+  O2-HB-class  promote.py 클래스 (2명 승격, 방향 없음) — classes.json 이 있을 때만
+  O2-pol       대조군: 투표 상자의 찬반을 그대로 평균 (다른 사람의 판단을 빌림)
+"""
+from collections import defaultdict, Counter
+import numpy as np
+from ftcommon import sym_sim, STANCE_SCORE, POL2STANCE
+from profiles import by_person, value_profile, cosine
+
+CONDS = ["MAJ", "O1", "O2-HB", "O2-HB-Vonly", "O2-HB-flat", "O2-HB-class", "O2-pol"]
+
+
+class TextSim:
+    """대상·종류 이름끼리의 유사도표 (한 번에 계산해 둠). 같은 글자면 1."""
+
+    def __init__(self, texts):
+        self.idx = {t: i for i, t in enumerate(sorted(set(t for t in texts if t)))}   # 이름 → 번호
+        names = list(self.idx)
+        self.M = sym_sim(names) if names else np.zeros((0, 0))                       # e5 (없으면 TF-IDF 허용 시)
+
+    def __call__(self, a, b):
+        if not a or not b:
+            return 0.0
+        if a == b:                                                                   # 같은 글자
+            return 1.0
+        i, j = self.idx.get(a), self.idx.get(b)
+        return float(self.M[i, j]) if i is not None and j is not None else 0.0
+
+
+def flat_clusters(tags, tau):
+    """O2-HB-flat: 꼬리표 임베딩 유사도 ≥ τ 로 이어 붙인 군집 (사람 판정·계층·방향 없음)."""
+    names = sorted(set(tags))
+    if not names:
+        return {}
+    S = sym_sim(names)
+    parent = list(range(len(names)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            if S[i, j] >= tau:
+                parent[find(i)] = find(j)
+    return {n: f"F{find(i):04d}" for i, n in enumerate(names)}
+
+
+class Twin:
+    """Train 상자들과 파라미터로 사람 × 대상 입장을 계산한다. mode: cat(속성 범주) / class / flat."""
+
+    def __init__(self, boxes, params, tsim, mode="cat", vonly=False, flat=None):
+        self.P, self.ts, self.mode, self.vonly = params, tsim, mode, vonly
+        self.boxes = [b for b in boxes if b["score"] is not None]                    # 찬반이 있는 상자만
+        self.flat = flat or {}
+        self.feat = {b["id"]: self._feat(b) for b in self.boxes}                     # 상자 → (속성 ID, 방향) 또는 None
+        self.bp = by_person(self.boxes)                                              # 사람 → 상자
+        self.vp = {p: value_profile(bs, params["infer_v_weight"]) for p, bs in self.bp.items()}   # 가치 분포
+        self.ev = defaultdict(lambda: defaultdict(list))                             # 사람 → 속성 → 본인 평가 e 목록
+        for b in self.boxes:
+            f = self.feat[b["id"]]
+            if f:
+                self.ev[b["holder"]][f[0]].append(b["score"] * f[1])                 # e = 찬반 × 방향
+        self._sim = {}
+
+    def _feat(self, b):
+        if self.mode == "cat":
+            return (b["A_cat"], b["A_dir"]) if b.get("A_cat") and b.get("A_dir") in (1, -1) else None
+        if self.mode == "class":
+            return (b["A"], 1) if b.get("A") else None                               # 클래스는 방향이 없음 (+1)
+        return (self.flat[b["A_tag"]], 1) if b.get("A_tag") in self.flat else None   # flat
+
+    # ---------- Stage 0 / Layer 2 관련도: 대상 계층 ----------
+    def rel(self, topic, kind, domain, b):
+        R = self.P["rel"]
+        if self.ts(topic, b["topic"]) >= self.P["tau_topic"]:
+            return R["topic"]                                                        # 같은 대상
+        if self.ts(kind, b["kind"]) >= self.P["tau_kind"]:
+            return R["kind"]                                                         # 같은 종류
+        return R["domain"] if domain == b["domain"] else 0.0                         # 같은 도메인 / 무관
+
+    # ---------- Layer 1 ----------
+    def parts(self, p, q, dom):
+        """(S_A, S_V, 짝 수)."""
+        bp_ = [b for b in self.bp.get(p, []) if b["domain"] == dom and self.feat[b["id"]]]
+        bq_ = [b for b in self.bp.get(q, []) if b["domain"] == dom and self.feat[b["id"]]]
+        agree = []
+        for a in bp_:                                                                # P 상자마다 가장 가까운 Q 상자 하나
+            best, br = None, 0.0
+            for b in bq_:
+                r = self.rel(a["topic"], a["kind"], dom, b)
+                if r >= self.P["rel"]["kind"] and r > br:                            # 같은 대상 또는 같은 종류만 짝
+                    best, br = b, r
+            if best is not None:
+                fa, fb = self.feat[a["id"]], self.feat[best["id"]]
+                agree.append(1.0 if fa == fb else 0.0)                               # 같은 속성·같은 방향이면 일치
+        if agree:
+            s_a = float(np.mean(agree))
+        else:                                                                        # 짝이 없으면 분포 코사인 (상한)
+            ca = Counter(self.feat[b["id"]][0] for b in (bp_ or [x for x in self.bp.get(p, []) if self.feat[x["id"]]]))
+            cb = Counter(self.feat[b["id"]][0] for b in (bq_ or [x for x in self.bp.get(q, []) if self.feat[x["id"]]]))
+            keys = sorted(set(ca) | set(cb))
+            s_a = min(cosine(np.array([ca[k] for k in keys], float), np.array([cb[k] for k in keys], float)) if keys else 0.0,
+                      self.P["pair_cap"])
+        s_v = max(0.0, cosine(self.vp.get(p, np.zeros(10)), self.vp.get(q, np.zeros(10))))
+        return s_a, s_v, len(agree)
+
+    def sim(self, p, q, dom):
+        if p == q:
+            return 1.0
+        key = (min(p, q), max(p, q), dom)
+        if key not in self._sim:
+            s_a, s_v, _ = self.parts(p, q, dom)
+            w_a, w_v = self.P["w"]
+            s = s_v if self.vonly else w_a * s_a + w_v * s_v
+            self._sim[key] = max(self.P["lam"], s)                                   # 하한 λ
+        return self._sim[key]
+
+    # ---------- Layer 2 ----------
+    def votes(self, p, topic, kind, dom, borrow):
+        """→ π(f), m(f), 빌린 비중, 투표 상자 목록."""
+        wsum, dsum, lst = defaultdict(float), defaultdict(float), []
+        own = tot = 0.0
+        for b in self.boxes:
+            f = self.feat[b["id"]]
+            if not f or (not borrow and b["holder"] != p):                            # O1: 본인 상자만
+                continue
+            r = self.rel(topic, kind, dom, b)
+            if r <= 0:
+                continue
+            w = r * (1.0 if b["holder"] == p else self.sim(p, b["holder"], dom))       # 표 무게 = 관련도 × Sim
+            wsum[f[0]] += w
+            dsum[f[0]] += w * f[1]                                                   # 방향 가중합
+            tot += w
+            own += w if b["holder"] == p else 0.0
+            lst.append((b, r, w))
+        if tot <= 0:
+            return {}, {}, 0.0, []
+        pi = {k: v / tot for k, v in wsum.items()}
+        m = {k: dsum[k] / wsum[k] for k in wsum}                                     # −1 … +1
+        return pi, m, 1 - own / tot, lst
+
+    # ---------- Layer 3 ----------
+    def beta(self, p, f, dom, hb):
+        """→ (β̂ 또는 None, 본인 상자 수 n, 사전값)."""
+        e = self.ev[p].get(f, [])
+        n, k = len(e), self.P["kappa"]
+        prior, has_prior = 0.0, False
+        if hb:                                                                       # 닮은 사람들의 평균 (Sim × n 가중)
+            num = den = 0.0
+            for q in self.bp:
+                if q == p or not self.ev[q].get(f):
+                    continue
+                s = self.sim(p, q, dom)
+                num += s * sum(self.ev[q][f])
+                den += s * len(self.ev[q][f])
+            if den > 0:
+                prior, has_prior = num / den, True
+        if n == 0 and not has_prior:
+            return None, 0, prior
+        mean = float(np.mean(e)) if n else 0.0
+        return (n * mean + k * prior) / (n + k), n, prior
+
+    def decide(self, U, c):
+        th = self.P["theta"]
+        stance = "지지" if U >= th else "거절" if U <= -th else "조건부"
+        conf = "답" if c >= self.P["c_hi"] else "보류" if c < self.P["c_lo"] else "단서"
+        return stance, conf
+
+    def predict(self, p, topic, kind, dom, cond):
+        """질의 하나 → 예측 사전 (trace 포함)."""
+        borrow, hb = cond != "O1", cond != "O1"
+        pi, m, borrowed, lst = self.votes(p, topic, kind, dom, borrow)
+        if cond == "O2-pol":                                                         # 대조군: 남의 찬반까지 그대로
+            tot = sum(w for _, _, w in lst)
+            U = sum(w * b["score"] for b, _, w in lst) / tot if tot > 0 else 0.0
+            s, conf = self.decide(U, 1.0 if tot > 0 else 0.0)
+            return {"pred": s, "confidence": conf, "U": round(U, 4), "c": 1.0 if tot > 0 else 0.0,
+                    "borrowed": round(borrowed, 3), "pi": {}, "evidence": []}
+        U = c = 0.0
+        trace = []
+        for f, w in sorted(pi.items(), key=lambda t: -t[1]):
+            bh, n, prior = self.beta(p, f, dom, hb)
+            c += w * n / (n + self.P["kappa"])                                       # 본인 근거 비중
+            if bh is None:
+                continue
+            U += w * m[f] * bh                                                       # U = Σ π·m·β̂
+            trace.append((f, round(w, 3), round(m[f], 2), round(bh, 3), n, round(prior, 3)))
+        s, conf = self.decide(U, c)
+        own = [b["id"] for b, _, w in sorted(lst, key=lambda t: -t[2]) if b["holder"] == p][:3]
+        return {"pred": s, "confidence": conf, "U": round(U, 4), "c": round(c, 4), "borrowed": round(borrowed, 3),
+                "pi": {t[0]: t[1] for t in trace[:3]}, "trace": trace[:5], "evidence": own,
+                "top": max(pi, key=pi.get) if pi else None}
+
+
+def majority(boxes):
+    """MAJ 기준선: 사람별 Train 최다 찬반."""
+    out = {}
+    for p, bs in by_person([b for b in boxes if b["polarity"] in POL2STANCE]).items():
+        out[p] = POL2STANCE[Counter(b["polarity"] for b in bs).most_common(1)[0][0]]
+    return out
