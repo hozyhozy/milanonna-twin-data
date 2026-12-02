@@ -28,7 +28,7 @@ from metrics import summarize, paired_bootstrap
 from infer import Twin, query_text
 from brand_map import feature_signs
 
-ORDER = ["최다범주", "G3", "B0", "B1", "O1", "O1-list", "O1-noborrow", "O1-Vonly"]
+ORDER = ["최다범주", "G3", "B0", "B1", "O1", "O1-list", "O1-noborrow", "O1-Vonly", "O1-pol"]
 
 
 # ---------------- 부분요인설계 ----------------

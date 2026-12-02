@@ -14,8 +14,9 @@
 | T6 Layer 1–3 추론 (MR5, Figure 5) | `infer.py` (+ `profiles.py`) | 사람 유사도 → 특징 인식 투표(A만, 찬반은 빌리지 않음) → 본인 점수 β̂ → 입장·확신 |
 | MR7 시점 통제 | `ftcommon.split_of`, `tune.py` | Train ~2024-06 / 개발 2024-07~12 (파라미터 결정) / Holdout 2025~ (채점만) |
 | 평가 2 기준선 | `baselines.py` | 최다 범주(항상 지지) · G3(실명만) · B0(가명+소개) · B1(원문 발췌) |
-| 평가 2 제거 조건 | `infer.py --conds` | O1-list(사슬 연결 제거) · O1-noborrow(인식 투표 제거) · O1-Vonly(가치만) |
+| 평가 2 제거 조건 | `infer.py --conds` | O1-list(사슬 연결 제거) · O1-noborrow(인식 투표 제거) · O1-Vonly(가치만) · O1-pol(찬반까지 빌림, 대조군) |
 | 평가 2 지표 · H2f (Figure 7) | `eval2.py` (+ `metrics.py`, `h2f_ordinal.py`) | macro-F1·커버리지·확신별 정확도·짝지은 부트스트랩, 판단 구조 비교(순서형 로짓 계층 모형) |
+| 퍼포먼스 리포트 | `report.py` (+ `coding.py`) | Q1 구조화 정확도(사람 코딩 비교) · Q2 빌림 효과(빌림 추적) → report.md · report.xlsx · coding_blind.xlsx |
 | 한 번에 | `run_all.py` | 위 순서대로 |
 
 평가 1(추출·수렴의 금 표준 비교), 평가 3(협찬 반응), 평가 4(실무자)는 아직 코드가 없습니다.
@@ -63,6 +64,23 @@ MOCK_LLM=1 EMBED_ALLOW_TFIDF=1 python3 experiments/fittwin/run_all.py --run mock
 `mock_data.py`는 사람마다 특징별 호불호를 정해 두고(두 무리), 같은 특징을 여러 표현으로 말하게 하고, 협찬 발화와 Train 밖 발화를 섞습니다.
 모의 모드에서 추출·정규화는 정답 구조를 그대로 돌려주므로, **모의 결과의 수치는 코드가 끝까지 도는지 보는 용도이고 가설 검증이 아닙니다.**
 (모의 자료에서는 TF-IDF 관련성이 거칠어 O1-noborrow가 O1보다 높게 나옵니다. e5로 실제 자료를 돌려야 의미가 있습니다.)
+
+## 퍼포먼스 리포트 (report.py, 2026-12-02)
+
+교수님 질문 두 가지에 맞춘 리포트입니다.
+
+| 질문 | 보는 것 | 어디에 |
+|---|---|---|
+| Q1 구조화가 얼마나 정확한가 | 사람 코딩(블라인드)과 모델 입장 상자를 발화 안에서 짝지어 채점: 입장 찾기 P/R/F1, 엄격 F1, 클래스 F1, 칸별 정확도, 어려운 사례, 코더 간 κ | report.md 2절 · 엑셀 'Q1 구조화 정확도', 'Q1 모델 추출 표본' |
+| Q2 다른 사람의 인식을 빌려 더 잘 답했나 | O1(인식만 빌림) vs O1-noborrow(빌리지 않음) vs O1-pol(찬반까지 빌림, 대조군), 문항별 승패, 빌림 비중·빌려 준 사람 유사도 3등분별 정확도, 빌림 추적 사례 | report.md 3절 · 엑셀 'Q2 빌림 추적', 'Q2 빌림 효과', '요약' |
+
+순서
+1. `run_all.py` 끝까지 실행 → `report` 단계에서 `coding_blind.xlsx`(코딩 양식, 모델 결과 없음)와 리포트 초안이 생김
+2. 코더 두 명이 `coding_blind.xlsx`를 따로 채움 (연노랑 칸, '읽는 법'·'예시' 시트 참고)
+3. `python3 experiments/fittwin/report.py --run real --coding-in 코더1.xlsx,코더2.xlsx` (합의본이 있으면 `--gold 합의.xlsx`)
+
+엑셀의 정확도·승패 칸은 수식이라 Excel에서 열면 계산됩니다. macro-F1·κ·구간은 report.py가 계산한 값입니다.
+표본은 `coding_sample.json`에 고정돼 다시 실행해도 같고, 새로 뽑으려면 `--new-form`.
 
 ## 브랜드 A·C·V와 반대말 처리 (2026-12-01 추가)
 

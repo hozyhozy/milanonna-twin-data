@@ -25,6 +25,8 @@ Layer 3 본인 판단
   O1-list      사슬 연결 제거 — 특징과 찬반의 연결을 끊음 (언급한 특징이면 모두 본인 평균 점수)
   O1-noborrow  인식 투표 제거 — 투표 없이 브랜드 특징을 균등하게 π로 씀
   O1-Vonly     가치만 — U = 본인 가치 분포 ↔ 브랜드 가치 코사인, c = 브랜드 가치 중 본인이 말해 본 가치의 비중
+  O1-pol       찬반까지 빌림 (대조군) — 같은 투표 상자의 '찬반'을 표 무게로 평균해 U로 씀 (다른 사람의 찬반을 그대로 가져옴)
+               설계 주장 "인식만 빌리고 찬반은 본인 것"을 시험하려는 비교 조건. O1 > O1-pol 이어야 설계가 맞음
 
 출력: predictions_O1.jsonl 등 (조건마다 한 파일), sim_persons.csv
 """
@@ -36,7 +38,7 @@ from ftcommon import (run_dir, read_json, write_jsonl, write_csv, data_dir, load
 from profiles import by_person, value_profile, cosine, feature_set, beta_hat
 from brand_map import brand_value_vec, feature_signs
 
-CONDS = ["O1", "O1-list", "O1-noborrow", "O1-Vonly"]
+CONDS = ["O1", "O1-list", "O1-noborrow", "O1-Vonly", "O1-pol"]
 
 
 def box_text(b):
@@ -84,13 +86,20 @@ class Twin:
         return self._sim[key]
 
     # ----- Layer 2 -----
-    def votes(self, p, rel, k):
-        """관련성 벡터(상자마다) → 특징 분포 π(a). 상위 k개 상자의 A 클래스만 기록."""
+    def vote_list(self, p, rel, k):
+        """상위 k개 투표 상자의 자세한 목록 [(상자, 관련성, 사람 유사도, 표 무게)] — 빌림 추적(report.py)에도 씀."""
         top = np.argsort(-rel)[:k]                                                      # 질의와 가까운 상위 k개
-        acc = defaultdict(float)
+        out = []
         for j in top:
             b = self.boxes[j]
-            w = max(0.0, float(rel[j])) * self.sim(p, b["holder"])                     # 관련성 × 사람 유사도
+            r, sm = max(0.0, float(rel[j])), self.sim(p, b["holder"])
+            out.append((b, r, sm, r * sm))                                              # 표 무게 = 관련성 × 사람 유사도
+        return out
+
+    def votes(self, p, rel, k):
+        """관련성 벡터(상자마다) → 특징 분포 π(a). 상위 k개 상자의 A 클래스만 기록."""
+        acc = defaultdict(float)
+        for b, _, _, w in self.vote_list(p, rel, k):
             acc[b["A"]] += w                                                            # 특징만 기록 (찬반은 안 봄)
         tot = sum(acc.values())
         return {a: v / tot for a, v in acc.items()} if tot > 0 else {}
@@ -117,6 +126,13 @@ class Twin:
             c = float(np.mean([self.vp[p][i] != 0 for i in said])) if said and p in self.vp else 0.0
             s, conf = self.decide(U, c)
             return {"pred": s, "confidence": conf, "U": round(U, 4), "c": round(c, 4), "pi": {}, "evidence": []}
+        if cond == "O1-pol":                                                            # 대조군: 투표 상자의 찬반을 그대로 평균
+            vl = [(b, w) for b, _, _, w in self.vote_list(p, rel, self.P["k"]) if w > 0]
+            tot = sum(w for _, w in vl)
+            U = sum(w * b["score"] for b, w in vl) / tot if tot > 0 else 0.0           # 남의 찬반까지 빌림
+            s, conf = self.decide(U, 1.0 if tot > 0 else 0.0)
+            return {"pred": s, "confidence": conf, "U": round(U, 4), "c": 1.0 if tot > 0 else 0.0, "pi": {},
+                    "evidence": [b["id"] for b, _ in vl[:3]]}
         if cond == "O1-noborrow":                                                       # 투표 없이 브랜드 특징 균등
             feats = [f for f in bm["feature_classes"] if f]
             pi = {f: 1 / len(feats) for f in feats} if feats else {}
