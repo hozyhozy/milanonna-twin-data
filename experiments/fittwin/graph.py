@@ -14,29 +14,50 @@ A·C 클래스와 Schwartz 가치는 사람들이 공유한다 (덱 Figure 4).
   N4 근거 발화는 모두 Train 기간이다 (MR7)
   N5 (보고) 구절이 원문에 그대로 있다 — 모델이 구절을 지어냈는지
   N6 결과(C) 꼬리표에 Schwartz 가치 이름을 그대로 쓰지 않는다
-  N7 (보고) A·C 클래스가 2명 이상 공유인지 — 1명뿐이면 '대기'로 본인 점수에만 쓰임
+  N7 (보고) A·C 클래스가 2명 이상 공유인지 — 1명뿐이면 '대기'로 본인 점수에만 쓰임 (promote.py 를 돌린 경우만)
+  N8 (보고) 결과(C) 꼬리표에 평가어(좋다·아쉽다·불편 …)가 들어가지 않는다 — 평가는 찬반 칸의 몫
+  N9 (보고) 특징(A) 꼬리표에 평가어·취향어가 들어가지 않는다 — A는 대상의 성질
+  N10 (보고) 한 상자의 A 꼬리표와 C 꼬리표가 같지 않다
+  N11 A 속성 범주가 있으면 방향(+1/−1)도 하나 있다 — 반대말은 같은 범주의 방향으로 (codebook·assign)
+  N12 (보고) A 꼬리표가 코드북 범주에 배정되지 않았다 (대기열 queue.csv)
+
+중간 발표판(T1–T6): 상자에 도메인·종류(대상 계층)와 A 속성 범주·방향(assign.json)을 붙인다.
+build() 는 eval_t6.py 가 Holdout 정답 입장을 같은 형식으로 만들 때도 쓴다 (관계도 graph.json 에는 Train만).
 
 출력: graph.json, boxes.csv, check.md
 """
 import argparse, os
 from collections import Counter
-from ftcommon import run_dir, read_jsonl, read_json, write_json, write_csv, split_of, POL2STANCE, STANCE_SCORE
+from ftcommon import run_dir, read_jsonl, read_json, write_json, write_csv, split_for, POL2STANCE, STANCE_SCORE
 from common import SCHWARTZ                                        # 기존 파일럿의 Schwartz 10칸 (이름 → 정의)
 
 POLS = set(POL2STANCE)                                             # 찬성 / 조건부 / 반대
+EVAL_WORDS = ["좋", "나쁘", "별로", "아쉽", "불편", "괜찮", "만족", "마음에 들", "취향", "싫", "최고", "고민"]   # N8·N9 평가어
 
 
-def build(recs, classes):
-    """추출 결과 + 클래스 → 입장 상자 목록."""
-    t2c = classes["tag2class"]                                     # 꼬리표 → 클래스 ID
+def load_maps(d):
+    """run 폴더의 클래스(promote.py, 선택)와 속성 범주 배정(assign.py) — 없으면 None."""
+    cp, ap_ = os.path.join(d, "classes.json"), os.path.join(d, "assign.json")
+    return (read_json(cp) if os.path.exists(cp) else None), (read_json(ap_) if os.path.exists(ap_) else None)
+
+
+def build(recs, classes=None, amap=None, prefix="ST"):
+    """추출 결과 + (클래스) + (속성 범주 배정) → 입장 상자 목록."""
+    t2c = classes["tag2class"] if classes else {"A": {}, "C": {}}   # 꼬리표 → 클래스 ID (promote.py, 비교용)
+    am = (amap or {}).get("map", {})                                # 도메인 → 꼬리표 → {cat, dir}
     boxes = []
     for r in recs:
         for s in r["ext"]["stances"]:
             a, c, v = s.get("attribute"), s.get("consequence"), s.get("value")
             pol = s.get("polarity")
+            dom = s.get("domain", "기타")
+            asg = am.get(dom, {}).get(a["tag"], {}) if a else {}     # 이 꼬리표의 속성 범주·방향
             boxes.append({
-                "id": f"ST-{len(boxes) + 1:05d}",                  # 상자 ID (겹치지 않게 일련번호)
+                "id": f"{prefix}-{len(boxes) + 1:05d}",            # 상자 ID (겹치지 않게 일련번호)
                 "holder": r["person"], "topic": s["topic"], "category": s.get("category", "기타"),
+                "domain": dom, "kind": s.get("kind") or s["topic"],    # 대상 계층: 대상 → 종류 → 분야
+                "A_cat": asg.get("cat"), "A_dir": asg.get("dir") or 0, # 속성 범주 + 방향 (계산에 쓰는 것)
+                "question": r.get("question"), "split": r.get("split", "Train"),
                 "polarity": pol,
                 "score": STANCE_SCORE.get(POL2STANCE.get(pol, ""), None),   # +1 / 0 / −1 (Layer 3에서 씀)
                 "A": t2c["A"].get(a["tag"]) if a else None, "A_tag": a["tag"] if a else None,
@@ -53,10 +74,10 @@ def build(recs, classes):
     return boxes
 
 
-def check(boxes, utt_owner, utt_date, classes):
+def check(boxes, utt_owner, utt_split, classes=None):
     """공리 위반 목록 [(공리, 상자 ID, 설명)]."""
     V = []
-    status = {c["id"]: c["status"] for k in ("A", "C") for c in classes[k]}
+    status = {c["id"]: c["status"] for k in ("A", "C") for c in classes[k]} if classes else {}
     for b in boxes:
         if not b["holder"] or not b["topic"] or b["polarity"] not in POLS:
             V.append(("N1", b["id"], f"holder/topic/polarity 누락 또는 목록 밖 ({b['polarity']})"))
@@ -69,8 +90,8 @@ def check(boxes, utt_owner, utt_date, classes):
         for u in b["evidence"]:
             if utt_owner.get(u) != b["holder"]:
                 V.append(("N3", b["id"], f"근거 {u}가 본인 발화가 아님"))
-            if split_of(utt_date.get(u, "9999")) != "Train":
-                V.append(("N4", b["id"], f"근거 {u}가 Train 밖 ({utt_date.get(u)})"))
+            if utt_split.get(u) != "Train":
+                V.append(("N4", b["id"], f"근거 {u}가 Train 밖 ({utt_split.get(u)})"))
         for k, ok in b["grounded"].items():
             if ok is False:
                 V.append(("N5", b["id"], f"{k} 구절이 원문과 다름"))
@@ -79,6 +100,16 @@ def check(boxes, utt_owner, utt_date, classes):
         for k in ("A", "C"):
             if b[k] and status.get(b[k]) == "대기":
                 V.append(("N7", b["id"], f"{k} {b[k]}는 1명만 씀 (대기)"))
+        if b["C_tag"] and any(w in b["C_tag"] for w in EVAL_WORDS):
+            V.append(("N8", b["id"], f"C 꼬리표에 평가어: {b['C_tag']}"))
+        if b["A_tag"] and any(w in b["A_tag"] for w in EVAL_WORDS):
+            V.append(("N9", b["id"], f"A 꼬리표에 평가·취향어: {b['A_tag']}"))
+        if b["A_tag"] and b["C_tag"] and b["A_tag"].strip() == b["C_tag"].strip():
+            V.append(("N10", b["id"], f"A와 C가 같은 꼬리표: {b['A_tag']}"))
+        if b["A_cat"] and b["A_dir"] not in (1, -1):
+            V.append(("N11", b["id"], f"범주 {b['A_cat']}에 방향 없음"))
+        if b["A_tag"] and not b["A_cat"]:
+            V.append(("N12", b["id"], f"A 꼬리표 미배정 (대기열): {b['A_tag']}"))
     return V
 
 
@@ -87,27 +118,31 @@ def main():
     ap.add_argument("--run", default="mock")
     a = ap.parse_args()
     d = run_dir(a.run)
-    recs = read_jsonl(os.path.join(d, "extract.jsonl"))
-    classes = read_json(os.path.join(d, "classes.json"))
-    boxes = build(recs, classes)
+    recs = [r for r in read_jsonl(os.path.join(d, "extract.jsonl")) if split_for(r) == "Train"]   # 관계도는 Train만 (MR7)
+    classes, amap = load_maps(d)
+    if amap is None:
+        print("주의: assign.json 이 없어 속성 범주 없이 상자를 만듭니다 (codebook.py → assign.py 먼저).")
+    boxes = build(recs, classes, amap)
     owner = {r["utt_id"]: r["person"] for r in recs}               # 발화 → 말한 사람
-    dates = {r["utt_id"]: r["date"] for r in recs}                 # 발화 → 날짜
-    viol = check(boxes, owner, dates, classes)
+    splits = {r["utt_id"]: split_for(r) for r in recs}             # 발화 → 구간
+    viol = check(boxes, owner, splits, classes)
     persons = sorted({b["holder"] for b in boxes})
     write_json(os.path.join(d, "graph.json"), {"persons": persons, "boxes": boxes})
     write_csv(os.path.join(d, "boxes.csv"),
-              ["상자", "사람", "대상", "범주", "찬반", "A 클래스", "A 꼬리표", "C 클래스", "C 꼬리표", "V(Schwartz)", "V 효과", "V 근거", "근거 발화"],
-              [[b["id"], b["holder"], b["topic"], b["category"], b["polarity"], b["A"], b["A_tag"], b["C"], b["C_tag"],
-                ", ".join(b["V"]), b["V_effect"], b["V_evidence"], ", ".join(b["evidence"])] for b in boxes])
+              ["상자", "사람", "대상", "종류", "도메인", "찬반", "A 꼬리표", "A 속성 범주", "A 방향", "C 꼬리표", "V(Schwartz)", "V 효과", "V 근거", "근거 발화"],
+              [[b["id"], b["holder"], b["topic"], b["kind"], b["domain"], b["polarity"], b["A_tag"], b["A_cat"],
+                {1: "+", -1: "−"}.get(b["A_dir"], ""), b["C_tag"], ", ".join(b["V"]), b["V_effect"], b["V_evidence"],
+                ", ".join(b["evidence"])] for b in boxes])
     cnt = Counter(v[0] for v in viol)
-    hard = {k: n for k, n in cnt.items() if k in ("N1", "N2", "N3", "N4", "N6")}   # 반드시 0이어야 하는 공리
+    hard = {k: n for k, n in cnt.items() if k in ("N1", "N2", "N3", "N4", "N6", "N11")}   # 반드시 0이어야 하는 공리
     lines = ["# 공리 검사", "", f"사람 {len(persons)} · 상자 {len(boxes)}", "", "| 공리 | 위반 수 |", "|---|---|"]
-    lines += [f"| {k} | {cnt.get(k, 0)} |" for k in ["N1", "N2", "N3", "N4", "N5", "N6", "N7"]]
+    lines += [f"| {k} | {cnt.get(k, 0)} |" for k in ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "N12"]]
     lines += ["", "## 위반 예 (공리별 최대 5개)", ""]
     for k in sorted(cnt):
         lines += [f"- {k} {bid}: {msg}" for kk, bid, msg in viol if kk == k][:5]
     open(os.path.join(d, "check.md"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
-    print(f"상자 {len(boxes)} (사람 {len(persons)}) · 필수 공리 위반 {sum(hard.values())} · 보고 항목 N5 {cnt.get('N5', 0)}, N7 {cnt.get('N7', 0)}")
+    print(f"상자 {len(boxes)} (사람 {len(persons)}) · 필수 공리 위반 {sum(hard.values())} · 보고 항목 "
+          + ", ".join(f"{k} {cnt.get(k, 0)}" for k in ["N5", "N8", "N9", "N10", "N12"]))
 
 
 if __name__ == "__main__":

@@ -3,6 +3,50 @@
 덱 `MECOL_FitTwin_DSR_v2` (2026-12-01)의 설계를 코드로 옮긴 것입니다. 기존 P01 파일럿(`experiments/ontology`)은 그대로 두고,
 그 추출 프롬프트(A·C·V 세 질문 칸)와 정리 함수만 가져다 씁니다. 모든 명령은 저장소 루트에서 실행합니다.
 
+## 중간 발표판: T1–T6, P01·P02 (2026-12-02, 덱 v3)
+
+브랜드 지도(T7) 없이, 인터뷰 Holdout 답에 나온 대상을 질의로 써서 "처음 보는 대상의 찬반"을 예측합니다.
+설계는 덱 `MECOL_FitTwin_DSR_v3`(11쪽 코드북, Figure 5 Stage 0 + Layer 1–3)를 따릅니다. 아래 표준 파이프라인(T7·평가 2)은 그대로 둡니다.
+
+| 덱 | 파일 | 하는 일 |
+|---|---|---|
+| 자료 준비 | `prep_anon.py` | 인터뷰 자료(data/anon 형식) → data/influencers. 날짜가 흐려서 자료의 split(Train/Holdout)을 그대로 씀 |
+| T1·T2 | `extract_stances.py` (`--split Train/Holdout`) | 입장·A·C·V + **도메인·종류**(대상 → 종류 → 분야). Holdout 추출은 정답용으로 따로 저장 |
+| T3 | `codebook.py` | 도메인별 **속성 범주** 초안(LLM, 양극 척도, 반대말은 같은 범주의 −쪽) → 사람 검토 → `--apply` 로 v1 고정 |
+| T4 | `assign.py` | A 꼬리표 → 범주 + 방향(닫힌 배정). 맞는 범주가 없으면 대기열(queue.csv) |
+| T5 | `graph.py` | 입장 상자에 도메인·종류·범주·방향 추가. 공리 N8–N12 추가 |
+| T6 | `infer_t6.py` · `eval_t6.py` | Stage 0 대상 계층 → Layer 1 같은 대상 짝의 속성 일치 + 가치 → Layer 2 대상 계층 관련도로 속성 투표(숫자만) → Layer 3 HB 보정 + 다속성 합산 |
+| 사람 라벨링 | `forms.py` (+ `codebook.py`) | 양식 1–4 만들기와 채점 |
+| 한 번에 | `run_mid.py` | 위 순서대로 |
+
+비교 조건: MAJ(본인 최다 찬반) · O1(본인 것만) · **O2-HB(제안)** · O2-HB-Vonly(유사도를 가치로만) · O2-HB-flat(범주 대신 임베딩 군집) · O2-pol(남의 찬반을 그대로, 대조군) · O2-HB-class(`--with-class`, 2명 승격 클래스).
+파일럿의 O2(남의 상자 문장을 프롬프트에 넣음)는 `experiments/ontology` 결과를 그대로 인용합니다.
+
+```bash
+# 자료 준비 (한 번)
+python3 experiments/fittwin/prep_anon.py --src data/anon --person P01 --pseudonym 노라 --intro "패션 크리에이터"
+python3 experiments/fittwin/prep_anon.py --src <P02 자료 폴더> --person P02 --pseudonym <가명> --intro "<짧은 소개>"
+# 실행
+.venv-st/bin/python experiments/fittwin/run_mid.py --run mid --data data/influencers --persons P01,P02
+# 사람 검토 반영
+.venv-st/bin/python experiments/fittwin/codebook.py --run mid --apply 1_코드북_검토_채움.xlsx
+.venv-st/bin/python experiments/fittwin/run_mid.py --run mid --data data/influencers --persons P01,P02 --stages assign,graph,eval,forms
+.venv-st/bin/python experiments/fittwin/eval_t6.py --run mid --persons P01,P02 --gold-check 2_Holdout_정답_확인_채움.xlsx
+python3 experiments/fittwin/forms.py --run mid --score-assign 3_속성범주_배정_확인_채움.xlsx
+python3 experiments/fittwin/forms.py --run mid --score-coding 4_추출_코딩_코더1.xlsx,4_추출_코딩_코더2.xlsx
+```
+
+사람 라벨링 (양식은 `experiments/runs/fittwin/<run>/labeling/`, 로컬 전용)
+
+| 양식 | 무엇을 | 왜 | 양 (P01·P02) |
+|---|---|---|---|
+| 1_코드북_검토 | 범주마다 유지/수정/삭제/합치기, 선행연구 대응 | 계산에 쓰는 범주 목록을 사람이 확정 (v1) | 도메인당 범주 3–15개 |
+| 2_Holdout_정답_확인 | 이 대상에 대한 입장이 있나, 찬반 (모델 찬반은 숨김) | T6 정답의 질 | Holdout 입장 전부 |
+| 3_속성범주_배정_확인 | 꼬리표마다 범주·방향 (모델 답은 숨김) | LLM 배정 신뢰도 κ | 100개 |
+| 4_추출_코딩 | 발화 원문만 보고 입장·A·C·V | T1–T2 추출 정확도 | 사람당 20발화 |
+
+T6 파라미터는 `ftcommon.T6_PARAMS`(미리 정한 값). 인터뷰 자료에는 개발 구간이 없어 Holdout으로 조정하지 않습니다.
+
 ## 덱 ↔ 코드 대응
 
 | 덱 | 파일 | 하는 일 |

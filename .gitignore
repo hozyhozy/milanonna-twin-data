@@ -28,6 +28,8 @@ experiments/prompts/system_G3.txt
 # FitTwin: 실명 파일과 실행 결과는 로컬에만
 **/real_names.json
 experiments/runs/fittwin/
+# FitTwin 자료 폴더 (자막 답 원문 포함) — 로컬에만
+data/influencers/
 
 # 로컬 실행 결과·백업·Claude 작업 폴더
 experiments/runs/

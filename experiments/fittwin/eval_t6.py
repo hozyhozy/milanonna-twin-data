@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""T6 평가 (중간 발표판) — Holdout 답의 입장을 정답으로, 트윈이 처음 보는 대상의 찬반을 맞히는지 본다.
+
+python3 experiments/fittwin/eval_t6.py --run mid
+python3 experiments/fittwin/eval_t6.py --run mid --gold-check labeling/2_Holdout_정답_확인.xlsx   # 사람이 확인한 정답으로
+
+정답
+  - Holdout 발화에서 같은 추출기(T1–T2)로 뽑은 입장 (extract_holdout.jsonl). 관계도(graph.json)에는 들어가지 않는다.
+  - 사람이 확인한 양식(--gold-check)을 주면: '입장 아님'은 빼고, 사람이 고른 찬반으로 바꾼다.
+    확인 전 결과는 'LLM 정답(확인 전)'으로 표시한다.
+질의
+  - 정답 입장 하나 = 질의 하나: (사람, 대상, 종류, 도메인). 질의에는 찬반·이유를 주지 않는다.
+  - '처음 보는 대상': 그 사람의 Train 대상 중 같은 대상(임베딩 ≥ tau_topic)이 없음. 본 대상과 나눠서도 보고한다.
+보고
+  - 조건별 macro-F1 · 정확도 · 커버리지(보류 제외) · 확신별 정확도
+  - 사람별 / 처음 보는 대상 / 본인 근거 많음·적음(O1의 c ≥ 0.5) 나눠서
+  - 속성 일치: 투표 1위 속성 범주 = 정답 입장의 A 속성 범주 (속성 인식이 맞았나)
+  - O2-HB − O1 의 macro-F1 차이와 95% 부트스트랩 구간 (전체 · 근거 적음)
+
+출력: eval_t6.md, eval_t6_rows.csv, predictions_t6.jsonl, sim_t6.csv
+"""
+import argparse, os
+from collections import defaultdict
+import numpy as np
+from ftcommon import (run_dir, read_jsonl, read_json, write_jsonl, write_csv, T6_PARAMS, POL2STANCE, STANCES)
+from graph import build, load_maps
+from infer_t6 import Twin, TextSim, flat_clusters, majority, CONDS
+from metrics import summarize, paired_bootstrap, macro_f1
+
+
+def read_gold_check(path):
+    """사람이 채운 2_Holdout_정답_확인.xlsx → {질의 ID: (입장 맞나, 정답 찬반)}."""
+    import pandas as pd
+    s = lambda v: "" if v is None or (isinstance(v, float) and v != v) else str(v).strip()
+    df = pd.read_excel(path, sheet_name="확인", dtype=str)
+    return {s(r.get("질의 ID")): (s(r.get("입장이 있나")), s(r.get("정답 찬반"))) for _, r in df.iterrows() if s(r.get("질의 ID"))}
+
+
+def make_queries(d, persons, amap, classes, check=None):
+    """Holdout 추출 → 질의 목록 (graph.build 와 같은 형식, ID 는 HQ-…)."""
+    recs = [r for r in read_jsonl(os.path.join(d, "extract_holdout.jsonl")) if r["person"] in persons]
+    qs = [b for b in build(recs, classes, amap, prefix="HQ") if b["polarity"] in POL2STANCE]
+    for b in qs:
+        b["gold"] = POL2STANCE[b["polarity"]]                                       # 찬성/조건부/반대 → 지지/조건부/거절
+    if check:                                                                       # 사람 확인 반영
+        out = []
+        for b in qs:
+            ok, pol = check.get(b["id"], ("", ""))
+            if ok == "아니오":                                                       # 입장이 아님 → 뺌
+                continue
+            if pol in POL2STANCE:
+                b["gold"] = POL2STANCE[pol]
+            out.append(b)
+        qs = out
+    return qs
+
+
+def table(res, conds):
+    """조건별 지표 표 (마크다운 줄 목록)."""
+    L = ["| 조건 | n | macro-F1 | 정확도 | 커버리지 | 답할 때 정확도 | 확신별 정확도 (답·단서·보류) |", "|---|---|---|---|---|---|---|"]
+    for c in conds:
+        r = res.get(c)
+        if not r or not r["n"]:
+            continue
+        bc = " · ".join(f"{k} {v[0]:.2f}({v[1]})" for k, v in r["acc_by_conf"].items())
+        L.append(f"| {c} | {r['n']} | {r['macro_f1_all']:.3f} | {r['acc_all']:.3f} | {r['coverage']:.2f} | {r['acc_answered']:.3f} | {bc} |")
+    return L
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run", default="mid")
+    ap.add_argument("--persons", default="", help="이 사람들만 (예: P01,P02)")
+    ap.add_argument("--gold-check", default="", help="사람이 채운 2_Holdout_정답_확인.xlsx")
+    ap.add_argument("--conds", default=",".join(CONDS))
+    a = ap.parse_args()
+    d = run_dir(a.run)
+    P = dict(T6_PARAMS)
+    graph = read_json(os.path.join(d, "graph.json"))
+    classes, amap = load_maps(d)
+    boxes = graph["boxes"]
+    persons = sorted({b["holder"] for b in boxes} & ({x.strip() for x in a.persons.split(",") if x.strip()} or {b["holder"] for b in boxes}))
+    check = read_gold_check(a.gold_check) if a.gold_check else None
+    qs = make_queries(d, set(persons), amap, classes, check)
+    if not qs:
+        raise SystemExit("질의가 없습니다. extract_stances.py --split Holdout 을 먼저 실행하세요.")
+
+    ts = TextSim([x for b in boxes + qs for x in (b["topic"], b["kind"])])             # Stage 0: 이름 유사도표 한 번에
+    flat = flat_clusters([b["A_tag"] for b in boxes if b.get("A_tag")], P["tau_flat"])
+    conds = [c for c in a.conds.split(",") if c != "O2-HB-class" or classes]       # 클래스가 없으면 class 조건 생략
+    twins = {"cat": Twin(boxes, P, ts, "cat"), "vonly": Twin(boxes, P, ts, "cat", vonly=True),
+             "flat": Twin(boxes, P, ts, "flat", flat=flat)}
+    if classes:
+        twins["class"] = Twin(boxes, P, ts, "class")
+    which = {"O1": "cat", "O2-HB": "cat", "O2-pol": "cat", "O2-HB-Vonly": "vonly", "O2-HB-flat": "flat", "O2-HB-class": "class"}
+    maj = majority(boxes)
+    own_topics = defaultdict(list)
+    for b in boxes:
+        own_topics[b["holder"]].append(b["topic"])
+
+    preds = {c: [] for c in conds}
+    for q in qs:
+        q["seen"] = any(ts(q["topic"], t) >= P["tau_topic"] for t in own_topics[q["holder"]])   # 본 대상인가
+        for c in conds:
+            if c == "MAJ":
+                r = {"pred": maj.get(q["holder"], "지지"), "confidence": "답", "U": 0, "c": 1, "borrowed": 0, "pi": {}}
+            else:
+                r = twins[which[c]].predict(q["holder"], q["topic"], q["kind"], q["domain"], c)
+            preds[c].append({"cond": c, "mention_id": q["id"], "person": q["holder"], **r})
+    o1c = {r["mention_id"]: r["c"] for r in preds.get("O1", [])}
+    for q in qs:
+        q["own_ev"] = "많음" if o1c.get(q["id"], 0) >= 0.5 else "적음"               # 본인 근거 많음/적음 (조건과 무관)
+    gold = {q["id"]: q["gold"] for q in qs}
+
+    def summ(filter_):
+        ids = {q["id"] for q in qs if filter_(q)}
+        return {c: summarize([r for r in preds[c] if r["mention_id"] in ids], gold) for c in conds}, len(ids)
+
+    L = ["# T6 평가 — 처음 보는 대상의 찬반 예측 (중간 발표판)", "",
+         f"- 사람: {', '.join(persons)} · 질의 {len(qs)}개 (처음 보는 대상 {sum(not q['seen'] for q in qs)})",
+         f"- 정답: {'사람 확인 반영 (' + os.path.basename(a.gold_check) + ')' if check else 'LLM 정답(확인 전) — 사람 확인 후 다시 계산할 것'}",
+         f"- 코드북: {'v1 확정' if (amap or {}).get('reviewed') else '초안(검토 전)'} · 파라미터: 미리 정한 기본값 (Holdout으로 조정하지 않음)",
+         f"- 정답 분포: " + ", ".join(f"{s} {sum(q['gold'] == s for q in qs)}" for s in STANCES), ""]
+    res, n = summ(lambda q: True)
+    L += ["## 전체", ""] + table(res, conds) + [""]
+    for title, f in [("처음 보는 대상만", lambda q: not q["seen"]), ("본인 근거 적음 (O1 c < 0.5)", lambda q: q["own_ev"] == "적음"),
+                     ("본인 근거 많음 (O1 c ≥ 0.5)", lambda q: q["own_ev"] == "많음")] + \
+                    [(f"사람 {p}", (lambda p_: lambda q: q["holder"] == p_)(p)) for p in persons]:
+        r, n = summ(f)
+        if n:
+            L += [f"## {title} (질의 {n})", ""] + table(r, conds) + [""]
+
+    L += ["## 속성 일치 — 투표 1위 속성 범주 = 정답 입장의 A 속성 범주", ""]
+    for c in [x for x in ["O1", "O2-HB", "O2-HB-Vonly"] if x in conds]:
+        pr = {r["mention_id"]: r.get("top") for r in preds[c]}
+        hit = [pr.get(q["id"]) == q["A_cat"] for q in qs if q.get("A_cat")]
+        L.append(f"- {c}: {np.mean(hit):.3f} (A 범주가 있는 질의 {len(hit)}개)" if hit else f"- {c}: 해당 질의 없음")
+    L.append("")
+    if "O1" in conds and "O2-HB" in conds:
+        L += ["## O2-HB − O1 (macro-F1, 같은 질의끼리 짝지은 부트스트랩 95% 구간)", ""]
+        for title, f in [("전체", lambda q: True), ("본인 근거 적음", lambda q: q["own_ev"] == "적음")]:
+            ids = {q["id"] for q in qs if f(q)}
+            bt = paired_bootstrap([r for r in preds["O2-HB"] if r["mention_id"] in ids],
+                                  [r for r in preds["O1"] if r["mention_id"] in ids], gold)
+            L.append(f"- {title}: " + (f"{bt[0]:+.3f} [{bt[1]:+.3f}, {bt[2]:+.3f}]" if bt else "질의 없음"))
+        L.append("")
+    tw = twins["cat"]
+    L += ["## 사람 유사도 (Layer 1, 도메인별)", "", "| P | Q | 도메인 | S_A | S_V | 짝 수 | Sim |", "|---|---|---|---|---|---|---|"]
+    srows = []
+    for i, p in enumerate(persons):
+        for q_ in persons[i + 1:]:
+            for dom in sorted({b["domain"] for b in boxes}):
+                s_a, s_v, npair = tw.parts(p, q_, dom)
+                srows.append([p, q_, dom, round(s_a, 3), round(s_v, 3), npair, round(tw.sim(p, q_, dom), 3)])
+                L.append(f"| {p} | {q_} | {dom} | {s_a:.2f} | {s_v:.2f} | {npair} | {tw.sim(p, q_, dom):.2f} |")
+    L += ["", "읽는 법: 조건부가 많으면 macro-F1이 정확도보다 낮게 나온다. 질의가 적은 칸(30 미만)은 수치를 해석하지 않는다."]
+    open(os.path.join(d, "eval_t6.md"), "w", encoding="utf-8").write("\n".join(L) + "\n")
+    write_jsonl(os.path.join(d, "predictions_t6.jsonl"), [r for c in conds for r in preds[c]])
+    write_csv(os.path.join(d, "sim_t6.csv"), ["P", "Q", "도메인", "S_A", "S_V", "짝 수", "Sim"], srows)
+    byq = {c: {r["mention_id"]: r for r in preds[c]} for c in conds}
+    from assign import load_book
+    cname = {c["id"]: c["name"] for cats in load_book(d)[0]["domains"].values() for c in cats}   # 범주 ID → 이름
+    nm = lambda pi: ", ".join(f"{cname.get(k, k)} {v:.2f}" for k, v in pi.items())
+    write_csv(os.path.join(d, "eval_t6_rows.csv"),
+              ["질의 ID", "사람", "질문", "대상", "종류", "도메인", "처음 보는 대상", "본인 근거", "정답"] + [f"{c} 예측" for c in conds]
+              + ["O2-HB 확신", "O2-HB 빌린 비중", "O2-HB 속성 투표(상위 3)", "정답 A 꼬리표", "정답 A 범주"],
+              [[q["id"], q["holder"], q.get("question") or "", q["topic"], q["kind"], q["domain"], "예" if not q["seen"] else "",
+                q["own_ev"], q["gold"]] + [byq[c][q["id"]]["pred"] for c in conds]
+               + ([byq["O2-HB"][q["id"]]["confidence"], byq["O2-HB"][q["id"]]["borrowed"], nm(byq["O2-HB"][q["id"]]["pi"])] if "O2-HB" in byq else ["", "", ""])
+               + [q.get("A_tag") or "", cname.get(q.get("A_cat"), "")] for q in qs])
+    print("\n".join(L[:6]))
+    print("\n".join(table(res, conds)))
+    print(f"→ {os.path.join(d, 'eval_t6.md')}")
+
+
+if __name__ == "__main__":
+    main()

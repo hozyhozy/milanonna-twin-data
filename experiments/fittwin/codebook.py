@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""T3 속성 범주 코드북 — 초안 만들기(LLM) → 사람 검토 → v1 고정 (설계 요구 MR3, 덱 11쪽 Ontology Learning).
+
+python3 experiments/fittwin/codebook.py --run mid                      # 초안 + 검토 양식 만들기
+python3 experiments/fittwin/codebook.py --run mid --apply 검토.xlsx      # 사람이 고친 양식을 읽어 v1 고정
+
+왜 이렇게 하나
+  - 꼬리표(T2)는 작은 표현 차이로도 다른 라벨이 되어, 꼬리표·클래스끼리 겹침을 세면 우연에 가까웠다 (12/02 파일럿).
+  - 그래서 계산에는 도메인별로 고정한 '속성 범주'(양극 척도, 반대말은 같은 범주의 −쪽)만 쓰고, 꼬리표는 근거로만 남긴다.
+  - 스키마(입장 상자·A·C·V)는 이론에서(top-down), 범주 목록은 데이터에서 LLM이 초안을 내고 사람이 확정한다(bottom-up).
+
+절차
+  1) Train 추출(extract.jsonl)의 특징(A) 꼬리표를 도메인별로 모은다.
+     서로 다른 꼬리표가 --min-tags 개보다 적은 도메인은 '공통'으로 모은다 (범주를 만들기에 너무 적음).
+  2) 도메인마다 LLM이 꼬리표를 보고 범주 초안을 낸다: 이름 · 정의 · + 쪽 뜻 · − 쪽 뜻 · 예시 꼬리표.
+  3) labeling/1_코드북_검토.xlsx 를 만든다 → 사람이 범주마다 유지/수정/삭제/합치기 를 고르고, 선행연구 대응을 적는다.
+  4) --apply 로 검토 양식을 읽어 codebook.json (version v1, reviewed=true) 을 만든다.
+     검토 전에는 assign.py 가 초안(codebook_draft.json)을 쓰되, 결과에 '검토 전'으로 표시한다.
+모의 모드(MOCK_LLM=1)는 모의 자료의 잠재 특징을 '공통' 범주로 쓴다.
+
+출력: codebook_draft.json, labeling/1_코드북_검토.xlsx, (--apply 후) codebook.json
+"""
+import argparse, os
+from collections import defaultdict
+from ftcommon import (run_dir, read_jsonl, read_json, write_json, get_llm, parse_json, data_dir, DOMAINS, COMMON)
+
+SYSTEM = ("너는 소비자 연구의 코드북을 만드는 연구자다. 수단–목적 사슬에서 특징(A)은 '대상이 어떤 것이라고 보는가', "
+          "즉 대상의 성질이다. 평가어(좋다·별로다·아쉽다), 본인에게 생기는 결과, 가치는 특징이 아니다. JSON으로만 답한다.")
+USER = """도메인: {dom}
+아래는 여러 사람의 발화에서 뽑은 특징(A) 꼬리표다 (꼬리표 · 사용 횟수 · 사람 수 · 예).
+{items}
+
+이 꼬리표들을 묶을 '속성 범주'를 {lo}–{hi}개 만들어라.
+규칙
+1. 범주 하나는 대상의 성질 하나를 재는 양극 척도다. 반대말은 따로 범주를 만들지 말고 같은 범주의 + 쪽과 − 쪽에 둔다.
+   예: 지속성 (+ 오래 간다 / − 한철이다), 자극 (+ 자극이 있다 / − 자극이 없다).
+2. 이름은 2–6자의 일반 명사로, 다른 사람·다른 대상에도 쓸 수 있게 짓는다.
+3. 범주끼리 겹치지 않게 한다. 평가어·결과·가치는 범주로 만들지 않는다.
+4. 꼬리표 대부분이 어느 범주에 들어가게 하되, 억지로 넣지 않는다.
+JSON: {{"categories": [{{"name": "이름", "definition": "한 줄 정의", "plus": "+ 쪽 뜻", "minus": "− 쪽 뜻", "examples": ["꼬리표", "..."]}}]}}"""
+
+
+def collect(recs):
+    """도메인 → {A 꼬리표: {n 사용 횟수, persons 쓴 사람, ex 예 구절}}."""
+    out = defaultdict(lambda: defaultdict(lambda: {"n": 0, "persons": set(), "ex": []}))
+    for r in recs:
+        for s in r["ext"]["stances"]:
+            a = s.get("attribute")
+            if not a or not a.get("tag"):                                 # 특징이 없는 입장은 건너뜀
+                continue
+            t = out[s.get("domain", "기타")][a["tag"]]
+            t["n"] += 1
+            t["persons"].add(r["person"])
+            if len(t["ex"]) < 1:                                           # 예 구절 하나만 (프롬프트 길이)
+                t["ex"].append(f"{s['topic']}: {(a.get('phrase') or '')[:30]}")
+    return out
+
+
+def groups_by_size(tags_by_dom, min_tags):
+    """서로 다른 꼬리표가 min_tags 개 이상인 도메인은 따로, 나머지는 '공통'으로 합친다."""
+    groups, pool = {}, {}
+    for dom, tags in tags_by_dom.items():
+        if len(tags) >= min_tags and dom != "기타":
+            groups[dom] = dict(tags)
+        else:
+            pool.update(tags)                                              # 작은 도메인·기타 → 공통
+    if pool:
+        groups[COMMON] = pool
+    return groups
+
+
+def dom_code(dom):
+    """범주 ID 앞부분: 도메인 목록 순서 D01… / 공통은 G."""
+    return "G" if dom == COMMON else f"D{DOMAINS.index(dom) + 1:02d}" if dom in DOMAINS else "D99"
+
+
+def draft_llm(llm, dom, tags):
+    """도메인 하나의 범주 초안 (LLM). 많이 쓴 꼬리표 150개까지만 보여 준다."""
+    items = sorted(tags.items(), key=lambda t: (-t[1]["n"], t[0]))[:150]
+    lines = "\n".join(f"- {t} · {v['n']}회 · {len(v['persons'])}명 · {v['ex'][0] if v['ex'] else ''}" for t, v in items)
+    hi = min(15, max(4, len(tags) // 6))                                   # 꼬리표가 많을수록 범주를 조금 더 (최대 15)
+    text, _ = llm.chat(system=SYSTEM, user=USER.format(dom=dom, items=lines, lo=3, hi=hi),
+                       temperature=0, max_tokens=2500, seed=0, json_mode=True)
+    return [c for c in ((parse_json(text) or {}).get("categories") or []) if isinstance(c, dict) and c.get("name")]
+
+
+def draft_mock(syn):
+    """모의 모드: 모의 자료의 잠재 특징(_mock_synonyms.json 의 값)을 공통 범주로."""
+    feats = sorted({v.lstrip("!") for v in syn.values()})
+    return [{"name": f, "definition": "(모의)", "plus": f"{f}이 있다", "minus": f"{f}의 반대",
+             "examples": [k for k, v in syn.items() if v.lstrip("!") == f][:3]} for f in feats]
+
+
+def write_review_form(path, draft):
+    """사람 검토용 엑셀: 읽는 법 / 범주 검토 / 범주 추가 / 목록."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.worksheet.datavalidation import DataValidation
+    F, B = Font(name="Arial", size=10), Font(name="Arial", size=10, bold=True)
+    HEAD, FILL = PatternFill("solid", fgColor="D9D9D9"), PatternFill("solid", fgColor="FFF2CC")   # 머리 / 사람이 채울 칸
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "읽는 법"
+    for i, t in enumerate([
+        "속성 범주 코드북 검토 양식입니다 (T3). LLM이 Train 꼬리표를 보고 만든 초안을 사람이 확정합니다.",
+        "범주 = 대상의 성질 하나를 재는 양극 척도. 반대말은 같은 범주의 + 쪽 / − 쪽입니다 (예: 지속성 + 오래 간다 / − 한철이다).",
+        "'범주 검토' 시트의 연노랑 칸만 채웁니다.",
+        "  판단: 유지 / 수정 / 삭제 / 합치기 중 하나 (비우면 유지).",
+        "  수정이면 '수정 이름'·'수정 정의'·'수정 + 쪽'·'수정 − 쪽' 중 바꿀 것만 적습니다.",
+        "  합치기면 '합칠 범주 ID'에 남길 범주의 ID를 적습니다 (이 범주의 꼬리표가 그쪽으로 갑니다).",
+        "  선행연구 대응: 같은 속성이 선행연구에 있으면 문헌·속성 이름을 적고, 없으면 '데이터만'이라고 적습니다.",
+        "빠진 범주가 있으면 '범주 추가' 시트에 적습니다.",
+        "점검 기준: ① 평가어(좋다·아쉽다)·결과·가치가 범주가 되지 않았나 ② 반대말이 다른 범주로 갈라지지 않았나 ③ 두 범주가 같은 뜻이 아닌가",
+        "다 채우면: python3 experiments/fittwin/codebook.py --run <run> --apply 이 파일",
+    ], 1):
+        ws.cell(i, 1, t).font = F
+    ws.column_dimensions["A"].width = 120
+
+    ws = wb.create_sheet("범주 검토")
+    cols = ["도메인", "범주 ID", "이름(초안)", "정의(초안)", "+ 쪽", "− 쪽", "예시 꼬리표", "꼬리표 수(초안 예시)",
+            "판단", "수정 이름", "수정 정의", "수정 + 쪽", "수정 − 쪽", "합칠 범주 ID", "선행연구 대응", "메모"]
+    for j, c in enumerate(cols, 1):
+        x = ws.cell(1, j, c); x.font = B; x.fill = HEAD
+    row = 2
+    for dom, cats in draft["domains"].items():
+        for c in cats:
+            vals = [dom, c["id"], c["name"], c.get("definition", ""), c.get("plus", ""), c.get("minus", ""),
+                    " | ".join(c.get("examples", [])), len(c.get("examples", []))]
+            for j, v in enumerate(vals, 1):
+                ws.cell(row, j, v).font = F
+            for j in range(9, len(cols) + 1):
+                ws.cell(row, j).fill = FILL                                # 사람이 채울 칸
+            row += 1
+    dv = DataValidation(type="list", formula1='"유지,수정,삭제,합치기"', allow_blank=True)
+    ws.add_data_validation(dv)
+    dv.add(f"I2:I{max(row, 3)}")
+    for j, w in enumerate([10, 9, 12, 30, 16, 16, 40, 8, 9, 12, 24, 14, 14, 10, 24, 20], 1):
+        ws.column_dimensions[ws.cell(1, j).column_letter].width = w
+    for r in ws.iter_rows(min_row=2):
+        for x in r:
+            x.alignment = Alignment(wrap_text=True, vertical="top")
+
+    ws = wb.create_sheet("범주 추가")
+    for j, c in enumerate(["도메인", "이름", "정의", "+ 쪽", "− 쪽", "선행연구 대응", "메모"], 1):
+        x = ws.cell(1, j, c); x.font = B; x.fill = HEAD
+    ex = ["패션", "(예시 — 지우고 쓰세요) 관리 편의", "세탁·보관이 쉬운 정도", "관리가 쉽다", "관리가 까다롭다", "Abraham-Murali & Littrell (1995)", ""]
+    for j, v in enumerate(ex, 1):
+        ws.cell(2, j, v).font = Font(name="Arial", size=10, italic=True, color="808080")
+    for r in range(3, 30):
+        for j in range(1, 8):
+            ws.cell(r, j).fill = FILL
+    wb.save(path)
+
+
+def apply_review(path, draft):
+    """채운 검토 양식 → 확정 코드북 사전."""
+    import pandas as pd
+    s = lambda v: "" if v is None or (isinstance(v, float) and v != v) else str(v).strip()   # NaN → ""
+    df = pd.read_excel(path, sheet_name="범주 검토", dtype=str)
+    old = {c["id"]: (dom, c) for dom, cats in draft["domains"].items() for c in cats}
+    book, alias = defaultdict(list), {}
+    for _, r in df.iterrows():
+        cid = s(r.get("범주 ID"))
+        if cid not in old:
+            continue
+        dom, c = old[cid]
+        act = s(r.get("판단")) or "유지"
+        if act == "삭제":
+            alias[cid] = None                                              # 이 범주로 배정된 꼬리표는 '없음'
+            continue
+        if act == "합치기" and s(r.get("합칠 범주 ID")) in old:
+            alias[cid] = s(r.get("합칠 범주 ID"))
+            continue
+        book[dom].append({"id": cid,
+                          "name": s(r.get("수정 이름")) or c["name"], "definition": s(r.get("수정 정의")) or c.get("definition", ""),
+                          "plus": s(r.get("수정 + 쪽")) or c.get("plus", ""), "minus": s(r.get("수정 − 쪽")) or c.get("minus", ""),
+                          "examples": c.get("examples", []), "literature": s(r.get("선행연구 대응"))})
+    add = pd.read_excel(path, sheet_name="범주 추가", dtype=str)
+    for i, r in add.iterrows():
+        name = s(r.get("이름"))
+        if not name or name.startswith("(예시"):
+            continue
+        dom = s(r.get("도메인")) or COMMON
+        cid = f"{dom_code(dom)}-N{i + 1:02d}"                              # 사람이 추가한 범주
+        book[dom].append({"id": cid, "name": name, "definition": s(r.get("정의")), "plus": s(r.get("+ 쪽")),
+                          "minus": s(r.get("− 쪽")), "examples": [], "literature": s(r.get("선행연구 대응"))})
+    return {"version": "v1", "reviewed": True, "domains": dict(book), "alias": alias}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run", default="mid")
+    ap.add_argument("--data", default="")
+    ap.add_argument("--min-tags", type=int, default=12, help="이보다 꼬리표가 적은 도메인은 '공통'으로 모음")
+    ap.add_argument("--apply", default="", help="사람이 채운 1_코드북_검토.xlsx → codebook.json (v1 고정)")
+    a = ap.parse_args()
+    d = run_dir(a.run)
+    draft_p = os.path.join(d, "codebook_draft.json")
+    if a.apply:                                                            # 4) 검토 반영
+        book = apply_review(a.apply, read_json(draft_p))
+        write_json(os.path.join(d, "codebook.json"), book)
+        n = sum(len(v) for v in book["domains"].values())
+        print(f"코드북 v1 고정: 범주 {n}개 (도메인 {len(book['domains'])}) → codebook.json. assign.py 를 다시 실행하세요.")
+        return
+    recs = read_jsonl(os.path.join(d, "extract.jsonl"))
+    if not recs:
+        raise SystemExit("extract.jsonl 이 없습니다. extract_stances.py 를 먼저 실행하세요.")
+    llm = get_llm("tagger")
+    draft = {"version": "draft", "reviewed": False, "domains": {}}
+    if llm is None:                                                        # 모의 모드
+        syn = read_json(os.path.join(data_dir(a.run, a.data), "_mock_synonyms.json"))
+        groups = {COMMON: draft_mock(syn)}
+    else:
+        groups = {dom: draft_llm(llm, dom, tags) for dom, tags in groups_by_size(collect(recs), a.min_tags).items()}
+    for dom, cats in groups.items():
+        draft["domains"][dom] = [{"id": f"{dom_code(dom)}-{i + 1:02d}", **c} for i, c in enumerate(cats)]
+    write_json(draft_p, draft)
+    os.makedirs(os.path.join(d, "labeling"), exist_ok=True)
+    form = os.path.join(d, "labeling", "1_코드북_검토.xlsx")
+    write_review_form(form, draft)
+    for dom, cats in draft["domains"].items():
+        print(f"{dom}: 범주 초안 {len(cats)}개 — " + ", ".join(c["name"] for c in cats))
+    print(f"→ {draft_p}\n사람 검토 양식: {form}")
+
+
+if __name__ == "__main__":
+    main()
