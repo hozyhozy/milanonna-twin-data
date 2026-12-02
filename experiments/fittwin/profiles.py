@@ -2,7 +2,6 @@
 
   value_profile(P)   Schwartz 가치 분포: 상자마다 (찬반 점수 × 가치 효과)를 더함, 추론된 가치는 0.5배
   feature_set(P)     본인이 언급한 공유 A·C 클래스 집합 (S_AC)
-  category_stance(P) 대상 범주별 평균 찬반 (S_pol)
   beta_hat(P, a)     특징 a에 대한 본인 점수: 본인 상자의 찬반 평균을 사람 평균 쪽으로 당긴 값 (Layer 3)
 """
 from collections import defaultdict
@@ -44,15 +43,6 @@ def cosine(a, b):
 def feature_set(bs, shared):
     """본인이 쓴 A·C 클래스 중 공유(2명 이상) 클래스만 — S_AC 계산용."""
     return {b[k] for b in bs for k in ("A", "C") if b[k] and b[k] in shared}
-
-
-def category_stance(bs):
-    """범주별 평균 찬반 점수 {범주: 평균}."""
-    acc = defaultdict(list)
-    for b in bs:
-        if b["score"] is not None:
-            acc[b["category"]].append(b["score"])
-    return {c: float(np.mean(v)) for c, v in acc.items()}
 
 
 def beta_hat(bs, kappa, link=True):

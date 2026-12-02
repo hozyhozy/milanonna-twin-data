@@ -9,7 +9,7 @@ python3 experiments/fittwin/extract_stances.py --run real --data data/influencer
   - 시점 규칙: Train 기간(~2024-06) 발화만 뽑는다. 그 뒤 발화는 관계도에 들어갈 수 없다 (MR7).
   - 질문–답 경계: 인터뷰면 질문을 함께 주고, 혼잣말 영상이면 '질문 없음'으로 준다.
   - 세 질문 칸 판별: 기존 P01 파일럿의 추출 프롬프트(A "어떤 것이라고 보나" / C "나에게 무엇이 생기나" / V "왜 중요한가")를
-    그대로 쓰고, 입장마다 대상 범주(category) 하나를 더 받는다 (Layer 1의 S_pol 계산용).
+    그대로 쓰고, 입장마다 대상 범주(category) 하나를 더 받는다 (브랜드 지도·H2f 프로필의 범주와 맞추는 용도).
   - 원문 구절 보존: phrase가 원문에 그대로 있는지(grounded) 표시한다 (MR4).
 
 출력: runs/fittwin/<run>/extract.jsonl, tags.json
