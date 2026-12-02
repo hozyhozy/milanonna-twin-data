@@ -27,7 +27,7 @@ CFG_MODELS = json.load(open(os.path.join(ROOT, "experiments/config/models.json")
 #                    "polarity": "지지|조건부|거절", "phrase": 원문 구절}
 # real_names.json   (로컬 전용, .gitignore) G3 기준선용 {"P01": "실명"}
 
-CATEGORIES = ["패션", "뷰티", "리빙", "식품", "테크", "여행·체험", "금융·서비스", "기타"]   # 대상 범주(S_pol 계산용)
+CATEGORIES = ["패션", "뷰티", "리빙", "식품", "테크", "여행·체험", "금융·서비스", "기타"]   # 대상 범주 (Layer 2 질의·브랜드 지도·H2f 프로필)
 STANCES = ["지지", "조건부", "거절"]                                     # 예측하는 세 입장
 POL2STANCE = {"찬성": "지지", "조건부": "조건부", "반대": "거절"}         # 추출 단계의 찬반 말 → 예측 입장 말
 STANCE_SCORE = {"지지": 1.0, "조건부": 0.0, "거절": -1.0}               # 입장을 숫자로 (+1 / 0 / −1)
@@ -49,7 +49,7 @@ def split_of(date):
 
 # ---------------- 기본 파라미터 (tune.py가 Dev에서 바꿈) ----------------
 DEFAULT_PARAMS = {
-    "w": [1 / 3, 1 / 3, 1 / 3],   # Layer 1 가중치 w1(S_pol), w2(S_AC), w3(S_V)
+    "w": [0.5, 0.5],              # Layer 1 가중치 (S_AC, S_V) — 찬반 일치 S_pol은 2026-12-02 제거
     "lam": 0.05,                  # Layer 1 하한 λ — 아무리 달라도 표 무게가 0이 되지 않게
     "infer_v_weight": 0.5,        # 추론된 가치는 직접 진술의 0.5배로 센다
     "k": 20,                      # Layer 2 표를 받는 상위 상자 수

@@ -3,7 +3,7 @@
 
 python3 experiments/fittwin/tune.py --run mock
 
-1) 격자 탐색: w(가중치 조합) × λ × k × κ × θ 중 Dev macro-F1이 가장 높은 조합 (O1 기준)
+1) 격자 탐색: w(S_AC·S_V 가중치 조합) × λ × k × κ × θ 중 Dev macro-F1이 가장 높은 조합 (O1 기준)
 2) 확신 문턱: Dev에서 덮는 비중 c의 분포로 c_lo = 하위 20%, c_hi = 하위 60% 지점 (기본값 0.3·0.6보다 높이지는 않음)
    → 확신이 높을수록 정확한지는 Holdout에서 검정한다 (Dev로 맞추지 않음)
 
@@ -15,7 +15,7 @@ from ftcommon import run_dir, read_json, write_json, write_csv, data_dir, load_c
 from infer import Twin, relevance
 from metrics import macro_f1
 
-W_GRID = [[1 / 3, 1 / 3, 1 / 3], [0.5, 0.25, 0.25], [0.25, 0.5, 0.25], [0.25, 0.25, 0.5], [0, 0.5, 0.5], [0, 0, 1]]
+W_GRID = [[1.0, 0.0], [0.75, 0.25], [0.5, 0.5], [0.25, 0.75], [0.0, 1.0]]   # (w_AC, w_V): 이유만 ~ 가치만
 LAM, K, KAPPA, THETA = [0.01, 0.05, 0.1], [10, 20, 40], [1, 2, 4], [0.1, 0.2, 0.3, 0.4]
 
 

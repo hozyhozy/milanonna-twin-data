@@ -50,7 +50,7 @@ MOCK_LLM=1 EMBED_ALLOW_TFIDF=1 python3 experiments/fittwin/run_all.py --run mock
 
 | 이름 | 기본 | 뜻 |
 |---|---|---|
-| `w` | ⅓, ⅓, ⅓ | Layer 1 가중치 (S_pol, S_AC, S_V) |
+| `w` | ½, ½ | Layer 1 가중치 (S_AC, S_V). 찬반 일치 S_pol은 2026-12-02 제거 |
 | `lam` | 0.05 | 사람 유사도 하한 λ |
 | `infer_v_weight` | 0.5 | 추론된 가치의 무게 |
 | `k` | 20 | Layer 2 표를 받는 상위 상자 수 |
