@@ -20,7 +20,8 @@
 | 한 번에 | `run_mid.py` | 위 순서대로 |
 | 프롬프트 기준선 | `baselines_t6.py` | eval_t6 와 같은 질의·정답으로 B1-RAG(가명+본인 발췌 k개) · B2-원문(가명+Train 원문 전체) · B0-인구(가명+인구통계 소개) · G3-실명(실명만). 결과 baselines_t6.md (O2-HB 와 짝지은 부트스트랩). B1-RAG+분포 = RAG + 본인 Train 입장 분포 한 줄, `@k` 로 발췌 수. 새 호출부터 원시 응답·해석 성공·검색 발췌·완성 프롬프트(실명 조건 제외) 저장 |
 | 개발 구간 조정 | `sample_dev_t6.py` → `extract_stances.py --split Dev` → `tune_t6.py` · `baselines_t6.py --split Dev` | 개발 구간(2024-07~12) 입장으로 θ 를 조건마다 고름 (params_t6.json, eval_t6.py 가 읽음), 기준선 설정(k·분포 유무)도 같은 질의로 고름. Holdout 은 보지 않음 |
-| 검증 대시보드 | `explorer/build_explorer.py` (+ `explorer/explorer.html` 틀) | run 폴더를 읽기만 해서 HTML 한 파일로: 결과 재계산·대조, 데이터 흐름, LLM 프롬프트·원시 응답(LLM 캐시에서), O1·O2-HB 단계별 값(재계산해 저장된 U 와 대조), 사례 비교. 산출물은 run 폴더 explorer/ (로컬 전용, 실명 가림) |
+| 이유 평가 | `reason_t6.py` | 정답 이유(Holdout 의견 → 배정 범주·감성) 와 각 조건이 낸 이유를 범주 집합 F1·감성 일치로 비교. LLM 기준선은 이미 낸 reason 문장을 정답과 같은 추출기·배정으로 범주화 (예측 LLM 에는 범주 목록을 주지 않음). 온톨로지는 π 순 범주 여러 개, 개수 규칙은 개발 구간에서 고름. 결과 reason_t6.md · reason_t6_rows.csv, 사람 확인 표본 labeling/5_이유평가_확인.xlsx (run 폴더) |
+| 검증 대시보드 | `explorer/build_explorer.py` (+ `explorer/explorer.html` 틀) | run 폴더를 읽기만 해서 HTML 한 파일로: 결과 재계산·대조, 데이터 흐름, LLM 프롬프트·원시 응답(LLM 캐시에서), O1·O2-HB 단계별 값(재계산해 저장된 U 와 대조), 사례 비교, 이유 평가(reason_t6.py 결과가 있으면). 산출물은 run 폴더 explorer/ (로컬 전용, 실명 가림) |
 
 가중치 민감도: `eval_t6.py` 가 Layer 1 가중치 w_A = 0, 0.25, 0.5, 0.75, 1 의 O2-HB 결과를 고르지 않고 전부 표로 냄(`--w-grid`, `sens_w_t6.csv`). 인터뷰 자료에는 개발 구간이 없어 0.5/0.5 를 미리 정했기 때문.
 

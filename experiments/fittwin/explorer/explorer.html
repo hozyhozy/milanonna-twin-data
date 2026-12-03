@@ -68,6 +68,7 @@ select, input[type=text] { font:inherit; padding:3px 6px; border:1px solid var(-
   <section id="t3"></section>
   <section id="t4"></section>
   <section id="t5"></section>
+  <section id="t7"></section>
   <section id="t6"></section>
 </main>
 <div id="drawer"><div class="hd"><b id="dt"></b><button class="btn" onclick="closeDrawer()">닫기 ✕</button></div><div class="bd" id="db"></div></div>
@@ -81,7 +82,7 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;
 const f3 = x => x == null ? "–" : (+x).toFixed(3);
 const sgn = x => (x >= 0 ? "+" : "−") + Math.abs(x).toFixed(3);
 const Q = Object.fromEntries(D.queries.map(q => [q.id, q]));
-const TABS = [["t1","1. 결과 검증"],["t2","2. 데이터 흐름"],["t3","3. LLM 조건"],["t4","4. O2-HB 판단 추적"],["t5","5. 사례 비교"],["t6","진단·상태"]];
+const TABS = [["t1","1. 결과 검증"],["t2","2. 데이터 흐름"],["t3","3. LLM 조건"],["t4","4. O2-HB 판단 추적"],["t5","5. 사례 비교"],["t7","6. 이유 평가"],["t6","진단·상태"]];
 const SRC = { file:["file","파일"], cache:["cache","캐시"], re:["re","재계산"], infer:["infer","코드 추론"], none:["none","저장되지 않음"] };
 const tag = (k, t) => `<span class="tag ${SRC[k][0]}" title="${esc(t||"")}">${SRC[k][1]}</span>`;
 const src = (k, path) => `<div class="src">${tag(k)} <code>${esc(path)}</code></div>`;
@@ -372,6 +373,42 @@ function renderCases() {
   ${show.map(q => `<tr><td>${q.id}</td><td>${q.person}</td><td>${esc(q.topic)} <span class="muted">(${esc(q.kind)} · ${esc(q.domain)})</span></td><td>${q.unseen ? "✓" : ""}</td><td><b>${q.gold}</b></td>${M.map(c => cellPred(c, q.id)).join("")}<td class="num">${M.filter(c => hit(c, q.id)).length}/${M.length}</td></tr>`).join("")}</table>`;
 }
 
+// ---------- 탭 6. 이유 평가 ----------
+function tab7() {
+  const R = D.reason;
+  if (!R) { $("#t7").innerHTML = `<h2>이유 평가</h2><p class="muted">reason_t6.py 결과가 없음</p>`; return; }
+  const conds = Object.keys(R.rows[0]).filter(k => k.endsWith(" 이유") && !k.startsWith("정답")).map(k => k.slice(0, -3));
+  CSVS.reason = () => [Object.keys(R.rows[0])].concat(R.rows.map(r => Object.values(r)));
+  $("#t7").innerHTML = `<h2>이유 평가 — 정답 이유(속성 범주·감성) vs 각 조건이 낸 이유 ${csvBtn("reason")}</h2>
+  <div class="note">LLM 은 <b>특성 뽑기에만</b> 씀: 정답 쪽은 Holdout 발화 → 추출기 → 배정 (이미 했던 것), LLM 기준선 쪽은 이미 낸 이유 문장 → <b>같은 추출기 → 같은 배정</b>. 비교는 코드 (범주 집합 F1). 예측하는 LLM 은 범주 목록을 보지 않음. 온톨로지 이유는 투표 비중 π 순 범주 (개수 규칙은 개발 구간에서 고름) ${tag("re")}</div>
+  ${mdTable(R.md)}${src("file", D.meta.run_dir + "/reason_t6.md")}
+  <h2>질의 하나 따라가기</h2>
+  <div class="ctrl">질의 <input type="text" id="t7s" placeholder="질의 ID·대상 검색" style="width:160px"><select id="t7q" style="max-width:560px">${R.rows.map(r => `<option value="${r["질의 ID"]}">${r["질의 ID"]} · ${r["사람"]} · ${esc(r["대상"])} · 정답 이유 ${esc(r["정답 이유 범주(감성)"])}</option>`).join("")}</select></div>
+  <div id="t7box"></div>`;
+  $("#t7s").oninput = e => { const v = e.target.value.trim(); const m = R.rows.find(r => r["질의 ID"].includes(v) || r["대상"].includes(v)); if (v && m) { $("#t7q").value = m["질의 ID"]; renderReason(); } };
+  $("#t7q").onchange = renderReason; renderReason();
+  function renderReason() {
+    const id = $("#t7q").value, r = R.rows.find(x => x["질의 ID"] === id), q = Q[id], go = R.gold_ops[id] || [];
+    const cat = c => c ? esc(D.cname[c] || c) : `<span class="muted">없음</span>`;
+    const dir = v => v > 0 ? "+" : v < 0 ? "−" : "";
+    let h = `<div class="stage"><div class="t">정답 이유 ${tag("file")} <span class="muted" style="font-weight:400">Holdout 발화 → 추출기(LLM) → 배정(LLM)</span></div>
+      <div class="kv"><div>질의</div><div>${id} · ${q.person} · <b>${esc(q.topic)}</b> (${esc(q.kind)} · ${esc(q.domain)}) · 정답 찬반 <b>${q.gold}</b></div>
+      <div>근거 발화</div><div>${q.evidence.map(u => `${u}: ${esc(String((D.utts[u] || {}).text || "").slice(0, 160))}…`).join("<br>")}</div></div>
+      <table><tr><th>의견 꼬리표</th><th>원문 구절</th><th>감성</th><th>범주 (방향)</th></tr>${go.map(o => `<tr><td>${esc(o.tag)}</td><td class="muted">${esc(o.phrase || "")}</td><td>${o.sentiment > 0 ? "긍정" : o.sentiment < 0 ? "부정" : "중립"}</td><td>${cat(o.cat)} ${dir(o.dir)}</td></tr>`).join("")}</table>
+      <div>→ 정답 이유 범주: <b>${esc(r["정답 이유 범주(감성)"])}</b></div></div>`;
+    h += `<div class="stage"><div class="t">조건별 이유와 점수</div><table><tr><th>조건</th><th>낸 이유 범주(감성)</th><th class="num">이유 F1</th></tr>
+      ${conds.map(c => `<tr><td>${c}</td><td>${esc(r[c + " 이유"]) || `<span class="muted">범주 없음</span>`}</td><td class="num">${(+r[c + " F1"]).toFixed(3)}</td></tr>`).join("")}</table>
+      <div class="muted">F1 = 2 × 겹친 범주 수 ÷ (낸 범주 수 + 정답 범주 수)</div></div>`;
+    for (const c of conds.filter(c => (R.ext[id] || {})[c])) {
+      const e = R.ext[id][c];
+      h += `<div class="stage"><div class="t">${c} — 이유 문장 → 특성 뽑기 → 범주 배정 ${tag("cache", "추출·배정 LLM 호출은 캐시에 남음")}</div>
+        <pre class="code" style="max-height:90px">${esc(e.reason)}</pre>
+        <table><tr><th>뽑힌 의견 꼬리표</th><th>구절</th><th>감성</th><th>배정 범주 (방향)</th></tr>${e.ops.map(o => `<tr><td>${esc(o.tag)}</td><td class="muted">${esc(o.phrase || "")}</td><td>${esc(o.sentiment || "")}</td><td>${cat(o.cat)} ${dir(o.dir)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">뽑힌 의견 없음</td></tr>`}</table></div>`;
+    }
+    $("#t7box").innerHTML = h;
+  }
+}
+
 // ---------- 탭 6. 진단·상태 ----------
 function tab6() {
   const G = D.diag, m = D.meta, cs = G.cache_stats;
@@ -382,7 +419,8 @@ function tab6() {
     ["2. 데이터 흐름", "부분", "파일·건수·필드·수정 시각은 연결. 단계별 실행 로그 시각은 없음 (파일 수정 시각으로 대신). 가명 처리 단계는 persons.json 만 확인 가능"],
     ["3. LLM 조건", llmOk ? "연결됨" : "부분", `프롬프트 완성본·원시 응답·모델·토큰·시각을 LLM 캐시에서 확인 (${Object.entries(cs).map(([c, x]) => `${c} ${x["캐시 확인"] || 0}/${(x["캐시 확인"] || 0) + (x["캐시 없음"] || 0)}`).join(", ")}). B1 검색 순위·유사도는 재계산 (캐시 프롬프트 안에 있는지 대조)`],
     ["4. O2-HB 추적", reOk ? "부분 (재계산 일치)" : "부분", `U·c·pi 상위 3·trace 상위 5는 저장값. Stage 2 의견 목록·Stage 3 전체 범주는 저장되지 않아 재계산 — U 대조: ${esc(JSON.stringify(G.recompute.U_match || {}))}`],
-    ["5. 사례 비교", "연결됨", "질의 × 조건 예측, 혼동 쌍, 해석 실패 표시"]];
+    ["5. 사례 비교", "연결됨", "질의 × 조건 예측, 혼동 쌍, 해석 실패 표시"],
+    ["6. 이유 평가", D.reason ? "연결됨" : "없음", "reason_t6.py 결과: 정답 이유·LLM 이유 문장의 추출·배정 결과, 조건별 범주와 F1. 온톨로지 이유 범주는 재계산"]];
   const diag = [
     ["결과표를 만든 run·스크립트", `<code>${esc(m.run_dir)}</code> · eval_t6.py (계산형) + baselines_t6.py (LLM) · 평가 ${esc(m.eval_mtime)} · 코드 ${esc(m.git_head)} (${esc(m.git_branch)})${m.code_dirty.length ? ` <span class="bad">+ 커밋 안 된 수정 ${m.code_dirty.length}</span>` : ""}`, "file"],
     ["질의·정답", `eval_t6_rows.csv · ${D.queries.length}개 · 지지/조건부/거절 ${D.gold_dist.join("/")} · Holdout 추출(extract_holdout.jsonl)의 LLM 입장 — 사람 확인 양식(2_Holdout_정답_확인.xlsx) 반영 전`, "file"],
@@ -422,7 +460,7 @@ function tab6() {
 open ${esc(m.run_dir)}/explorer/index.html</pre>`;
 }
 
-header(); tab1(); tab2(); tab3(); tab4(); tab5(); tab6();
+header(); tab1(); tab2(); tab3(); tab4(); tab5(); tab7(); tab6();
 show((location.hash || "#t1").slice(1));
 </script>
 </body>
