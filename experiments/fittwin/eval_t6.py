@@ -99,19 +99,21 @@ def main():
     conds = [c for c in a.conds.split(",") if c != "O2-HB-class" or classes]       # 클래스가 없으면 class 조건 생략
     twins = {"cat": Twin(boxes, P, ts, "cat", hb_opts=hbo), "vonly": Twin(boxes, P, ts, "cat", sim_mode="V", hb_opts=hbo),
              "aonly": Twin(boxes, P, ts, "cat", sim_mode="A", hb_opts=hbo),
-             "vsigned": Twin(boxes, P, ts, "cat", hb_opts=hbo, v_signed=True), "flat": Twin(boxes, P, ts, "flat", flat=flat, hb_opts=hbo)}
+             "vsigned": Twin(boxes, P, ts, "cat", hb_opts=hbo, v_signed=True),
+             "all": Twin(boxes, P, ts, "cat", hb_opts=hbo, backoff=False), "flat": Twin(boxes, P, ts, "flat", flat=flat, hb_opts=hbo)}
     if classes:
         twins["class"] = Twin(boxes, P, ts, "class", hb_opts=hbo)
-    which = {"O1": "cat", "O2-HB": "cat", "O2-simprior": "cat", "O2-pol": "cat", "O2-HB-Vsigned": "vsigned", "O2-HB-Vonly": "vonly", "O2-HB-Aonly": "aonly",
+    which = {"O1": "cat", "O2-HB": "cat", "O2-simprior": "cat", "O2-pol": "cat", "O2-HB-Vsigned": "vsigned", "O2-HB-all": "all", "O2-HB-Vonly": "vonly", "O2-HB-Aonly": "aonly",
              "O2-HB-flat": "flat", "O2-HB-class": "class"}
     maj = majority(boxes)
     own_topics = defaultdict(list)
     for b in boxes:
-        own_topics[b["holder"]].append(b["topic"])
+        own_topics[b["holder"]].append((b["topic"], b["domain"]))
 
     preds = {c: [] for c in conds}
     for q in qs:
-        q["seen"] = any(ts(q["topic"], t) >= P["tau_topic"] for t in own_topics[q["holder"]])   # 본 대상인가
+        q["seen"] = any(ts(q["topic"], t) >= P["tau_topic"] and dm == q["domain"]          # 본 대상인가 (같은 분야 안에서)
+                        for t, dm in own_topics[q["holder"]])
         for c in conds:
             if c == "MAJ":
                 r = {"pred": maj.get(q["holder"], "지지"), "confidence": "답", "U": 0, "c": 1, "borrowed": 0, "pi": {}}
