@@ -5,7 +5,8 @@
 Stage 0  질의 대상을 대상 계층에 놓기: 대상 → 종류 → 분야(도메인). 이름 비교에만 임베딩(e5)을 쓴다.
 Layer 1  사람 유사도 Sim(P,Q | 도메인)
            짝짓기: 같은 도메인에서 같은 대상·종류를 둘 다 말한 상자끼리 짝
-           S_A = 짝끼리 같은 속성 범주·같은 방향을 봤는가의 평균 (짝이 없으면 속성 언급 분포 코사인, 상한 pair_cap)
+           S_A = 짝끼리 같은 속성 범주·같은 방향을 봤는가의 평균 (짝이 없으면 0 — 직접 증거가 없으므로;
+                 관심사의 비슷함은 S_V 가 맡음. 12/03 이전의 '범주 언급 분포 코사인, 상한 0.33' 대체값은 없앰)
            S_V = Schwartz 가치 언급 분포 코사인 (찬반·효과 무관, 추론 가치 0.5배; 12/03 방식 B)
                  '같은 가치를 기준으로 물건을 보나' — 그 가치를 좋아하는지는 보지 않는다
            Sim = max(λ, w_A·S_A + w_V·S_V)  — 찬반 일치는 넣지 않는다
@@ -135,14 +136,7 @@ class Twin:
             same = [b for b in near if b[1] == a[1]]                                 # 같은 속성을 본 Q 의견
             if same:                                                                 # 같은 속성·같은 방향이면 일치
                 agree.append(1.0 if any(b[2] == a[2] for b in same) else 0.0)
-        if agree:
-            s_a = float(np.mean(agree))
-        else:                                                                        # 짝이 없으면 분포 코사인 (상한)
-            ca = Counter(it[1] for it in (ip_ or self.ip.get(p, [])))
-            cb = Counter(it[1] for it in (iq_ or self.ip.get(q, [])))
-            keys = sorted(set(ca) | set(cb))
-            s_a = min(cosine(np.array([ca[k] for k in keys], float), np.array([cb[k] for k in keys], float)) if keys else 0.0,
-                      self.P["pair_cap"])
+        s_a = float(np.mean(agree)) if agree else 0.0                                # 짝이 없으면 0 (직접 증거 없음)
         s_v = max(0.0, cosine(self.vp.get(p, np.zeros(10)), self.vp.get(q, np.zeros(10))))
         return s_a, s_v, len(agree)
 
