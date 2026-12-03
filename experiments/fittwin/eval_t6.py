@@ -16,9 +16,11 @@ python3 experiments/fittwin/eval_t6.py --run mid --gold-check labeling/2_Holdout
   - 사람별 / 처음 보는 대상 / 본인 근거 많음·적음(O1의 c ≥ 0.5) 나눠서
   - 속성 일치: 투표 1위 속성 범주 = 정답 입장의 A 속성 범주 (속성 인식이 맞았나)
   - O2-HB − O1, O2-HB − O2-simprior 의 macro-F1 차이와 95% 부트스트랩 구간 (전체 · 근거 적음)
+  - Layer 1 가중치 민감도: w_A = 0, 0.25, 0.5, 0.75, 1 (w_V = 1 − w_A) 의 O2-HB 성능을 **고르지 않고 전부** 보고
+    (중간 발표 자료에는 개발 구간이 없어 0.5/0.5 를 미리 정함 — 결과가 가중치에 얼마나 흔들리는지 보이기 위함, MR7)
   - Layer 3 HB 적합 점검: R̂ 최대 · 발산 수 · σ_e, 속성별 μ·σ·κ (사람 수가 적으면 사전분포 영향이 큼)
 
-출력: eval_t6.md, eval_t6_rows.csv, predictions_t6.jsonl, sim_t6.csv, hb_taste.csv (사람 × 속성 취향 점수)
+출력: eval_t6.md, eval_t6_rows.csv, sens_w_t6.csv (가중치 민감도), predictions_t6.jsonl, sim_t6.csv, hb_taste.csv (사람 × 속성 취향 점수)
 """
 import argparse, os
 from collections import defaultdict
@@ -77,6 +79,8 @@ def main():
     ap.add_argument("--conds", default=",".join(CONDS))
     ap.add_argument("--hb-draws", type=int, default=1000, help="Layer 3 HB 표본 수 (체인마다)")
     ap.add_argument("--hb-chains", type=int, default=2)
+    ap.add_argument("--w-grid", default="0,0.25,0.5,0.75,1",
+                    help="Layer 1 가중치 민감도: 쉼표로 w_A 값들 (w_V = 1 − w_A). 빈 문자열이면 건너뜀")
     a = ap.parse_args()
     hbo = {"draws": a.hb_draws, "tune": a.hb_draws, "chains": a.hb_chains, "seed": 0}   # HB 표집 설정
     d = run_dir(a.run)
@@ -154,6 +158,35 @@ def main():
                                   [r for r in preds[base] if r["mention_id"] in ids], gold)
             L.append(f"- {title}: " + (f"{bt[0]:+.3f} [{bt[1]:+.3f}, {bt[2]:+.3f}]" if bt else "질의 없음"))
         L.append("")
+    wrows = []
+    grid = [float(x) for x in a.w_grid.split(",") if x.strip()] if a.w_grid else []
+    if grid and "O2-HB" in conds:                                                   # Layer 1 가중치 민감도 (고르지 않고 전부 보고)
+        L += ["## Layer 1 가중치 민감도 (O2-HB, w_V = 1 − w_A)", "",
+              f"- 미리 정한 값은 w_A = {P['w'][0]} (동일 가중, 사전 근거 없음). 아래는 **고르지 않고 전부** 보고한 것이며 Holdout으로 조정하지 않음 (MR7)",
+              "- 두 명뿐이면 가중치는 '상대 표를 본인 표에 비해 얼마나 무겁게 볼지'만 바꿔서 차이가 작을 수 있음", "",
+              "| w_A | w_V | macro-F1 전체 | 처음 보는 대상 | 본인 근거 적음 | 커버리지 | 답할 때 정확도 | 평균 빌린 비중 |",
+              "|---|---|---|---|---|---|---|---|"]
+        groups = [("전체", lambda q: True), ("처음", lambda q: not q["seen"]), ("적음", lambda q: q["own_ev"] == "적음")]
+        for wa in grid:
+            tw = Twin(boxes, dict(P, w=[wa, round(1 - wa, 6)]), ts, "cat", hb_opts=hbo)   # HB 적합은 같은 자료라 캐시를 씀
+            rows = []
+            for q in qs:
+                r = tw.predict(q["holder"], q["topic"], q["kind"], q["domain"], "O2-HB")
+                rows.append({"cond": "O2-HB", "mention_id": q["id"], "person": q["holder"], **r})
+            f1 = {}
+            for name, f in groups:
+                ids = {q["id"] for q in qs if f(q)}
+                sub = [r for r in rows if r["mention_id"] in ids]
+                f1[name] = summarize(sub, gold) if sub else None
+            al = f1["전체"]
+            cell = lambda x: f"{x['macro_f1_all']:.3f}" if x else "–"
+            bor = float(np.mean([r.get("borrowed", 0) for r in rows])) if rows else 0.0
+            mark = " (미리 정함)" if abs(wa - P["w"][0]) < 1e-9 else ""
+            L.append(f"| {wa:g}{mark} | {1 - wa:g} | {cell(al)} | {cell(f1['처음'])} | {cell(f1['적음'])} | "
+                     f"{al['coverage']:.2f} | {al['acc_answered']:.3f} | {bor:.3f} |")
+            wrows.append([wa, round(1 - wa, 6)] + [round(f1[k]["macro_f1_all"], 4) if f1[k] else "" for k, _ in groups]
+                         + [round(al["coverage"], 4), round(al["acc_answered"], 4), round(bor, 4)])
+        L.append("")
     hrows = []
     if any(c in conds for c in ["O2-HB", "O2-HB-Vonly", "O2-HB-Aonly"]):          # Layer 3 HB 적합 점검
         from assign import load_book
@@ -188,6 +221,9 @@ def main():
     open(os.path.join(d, "eval_t6.md"), "w", encoding="utf-8").write("\n".join(L) + "\n")
     write_jsonl(os.path.join(d, "predictions_t6.jsonl"), [r for c in conds for r in preds[c]])
     write_csv(os.path.join(d, "sim_t6.csv"), ["P", "Q", "도메인", "S_A", "S_V", "짝 수", "Sim"], srows)
+    if wrows:
+        write_csv(os.path.join(d, "sens_w_t6.csv"), ["w_A", "w_V", "macro-F1 전체", "처음 보는 대상", "본인 근거 적음",
+                                                      "커버리지", "답할 때 정확도", "평균 빌린 비중"], wrows)
     if hrows:
         write_csv(os.path.join(d, "hb_taste.csv"), ["사람", "속성 ID", "속성 이름", "의견 수 n", "본인 평균 e", "β̂ (HB)", "μ (전체)", "κ"], hrows)
     byq = {c: {r["mention_id"]: r for r in preds[c]} for c in conds}
