@@ -183,7 +183,7 @@ def main():
             bor = float(np.mean([r.get("borrowed", 0) for r in rows])) if rows else 0.0
             mark = " (미리 정함)" if abs(wa - P["w"][0]) < 1e-9 else ""
             L.append(f"| {wa:g}{mark} | {1 - wa:g} | {cell(al)} | {cell(f1['처음'])} | {cell(f1['적음'])} | "
-                     f"{al['coverage']:.2f} | {al["acc_answered"]:.3f} | {bor:.3f} |")
+                     f"{al['coverage']:.2f} | {al['acc_answered']:.3f} | {bor:.3f} |")
             wrows.append([wa, round(1 - wa, 6)] + [round(f1[k]["macro_f1_all"], 4) if f1[k] else "" for k, _ in groups]
                          + [round(al["coverage"], 4), round(al["acc_answered"], 4), round(bor, 4)])
         L.append("")
