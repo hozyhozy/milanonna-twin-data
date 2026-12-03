@@ -8,18 +8,22 @@ LLM 에게는 대상 이름만 주고 지지/조건부/거절 하나를 고르�
 
 조건
   B1-RAG   가명 + 본인 Train 원문 발췌 k개 — 질의(대상·종류)와 가까운 발화를 e5로 찾음 (일반적인 RAG)
+  B1-RAG+분포  B1-RAG + 본인 Train 입장 분포 한 줄 (지지·조건부·거절 비율, graph.json) — 기본 비율을 모르는 문제를 덜어 줌
+           이름 뒤 @k 로 발췌 수 지정 (예: B1-RAG+분포@16). 없으면 --k
   B2-원문  가명 + 본인 Train 원문 전체 (긴 문맥, 검색 없음)
   B0-인구  가명 + 인구통계 정보만 (persons.json 의 intro, 또는 --demo 파일)
   G3-실명  실명(채널명)만, 자료 없음 — 모델이 이미 아는 정도 (real_names.json, 로컬 전용)
 
 출력 (run 폴더): predictions_t6_baselines.jsonl, baselines_t6.md
+개발 구간 (--split Dev): tune_t6.py 가 만든 tune_t6_rows.csv 질의로 돌려 기준선 설정(k, 분포 유무)을 고른다.
+  출력은 predictions_t6_baselines_dev.jsonl, baselines_t6_dev.md (O2-HB 비교는 predictions_t6_dev.jsonl)
 """
 import argparse, csv, json, os, sys
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from ftcommon import run_dir, data_dir, load_corpus, split_for, get_llm, parse_json, sim_matrix, read_json, read_jsonl, STANCES  # noqa: E402
+from ftcommon import run_dir, data_dir, load_corpus, split_for, get_llm, parse_json, sim_matrix, read_json, read_jsonl, STANCES, POL2STANCE  # noqa: E402
 from metrics import summarize, paired_bootstrap  # noqa: E402
 
 SYSTEM = "너는 주어진 인물이 어떤 대상에 어떤 입장을 보일지 예측한다. JSON으로만 답한다.\n\n[인물]\n{person}"
@@ -40,11 +44,13 @@ def main():
     ap.add_argument("--demo", default="", help="인구통계 소개 JSON {사람: 문장} (없으면 persons.json intro)")
     ap.add_argument("--real", default="", help="실명 JSON (기본: data/influencers/real_names.json)")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--split", default="Holdout", choices=["Holdout", "Dev"], help="Dev = 개발 구간 질의(tune_t6_rows.csv)로 설정 고르기")
     a = ap.parse_args()
     d = run_dir(a.run)
     ddir = data_dir(a.run, a.data)
     persons, utts, _, _ = load_corpus(ddir)
-    rows = list(csv.DictReader(open(os.path.join(d, "eval_t6_rows.csv"), encoding="utf-8-sig")))
+    sfx = "_dev" if a.split == "Dev" else ""
+    rows = list(csv.DictReader(open(os.path.join(d, "tune_t6_rows.csv" if sfx else "eval_t6_rows.csv"), encoding="utf-8-sig")))
     gold = {r["질의 ID"]: r["정답"] for r in rows}
     conds = a.conds.split(",")
 
@@ -56,22 +62,35 @@ def main():
     real_p = a.real or os.path.join(os.path.dirname(ddir.rstrip("/")), "real_names.json")
     real = read_json(real_p) if os.path.exists(real_p) else {}
 
-    # B1-RAG: 질의마다 본인 Train 발화 중 가까운 k개
-    rag = {}
-    if "B1-RAG" in conds:
+    base = lambda c: c.split("@")[0]                                   # "B1-RAG+분포@16" → "B1-RAG+분포"
+    kof = lambda c: int(c.split("@")[1]) if "@" in c else a.k
+    # B1-RAG: 질의마다 본인 Train 발화를 가까운 순으로 (조건마다 앞의 k개를 씀)
+    rag, rag_ids = {}, {}
+    rag_k = [kof(c) for c in conds if base(c).startswith("B1-RAG")]
+    if rag_k:
         for p in train:
             qs = [r for r in rows if r["사람"] == p]
             if not qs:
                 continue
             S = sim_matrix([f"{r['대상']} ({r['종류']})" for r in qs], [u["text"] for u in train[p]], "B1-RAG 검색")
             for i, r in enumerate(qs):
-                top = S[i].argsort()[::-1][:a.k]
-                rag[r["질의 ID"]] = "\n".join(f"- ({train[p][j]['date']}) {train[p][j]['text']}" for j in top)
+                top = S[i].argsort()[::-1][:max(rag_k)]
+                rag[r["질의 ID"]] = [f"- ({train[p][j]['date']}) {train[p][j]['text']}" for j in top]
+                rag_ids[r["질의 ID"]] = [[train[p][j]["utt_id"], round(float(S[i][j]), 4)] for j in top]   # 검색 순위·점수 (로그)
+    # B1-RAG+분포: 본인 Train 입장 분포 (관계도 상자의 찬반)
+    dist = {}
+    if any(base(c) == "B1-RAG+분포" for c in conds):
+        boxes = read_json(os.path.join(d, "graph.json"))["boxes"]
+        for p in persons:
+            st = [POL2STANCE[b["polarity"]] for b in boxes if b["holder"] == p and b["polarity"] in POL2STANCE]
+            if st:
+                dist[p] = f"[이 인물의 예전 입장 분포 — 학습 구간 입장 {len(st)}개]\n" + " · ".join(f"{k} {sum(x == k for x in st) / len(st):.0%}" for k in STANCES)
 
     def person_block(c, r):
         p = r["사람"]
-        if c == "B1-RAG":
-            return f"이름: {pseud[p]}\n\n[이 인물이 예전에 한 말 — 대상과 가까운 발췌]\n{rag[r['질의 ID']]}"
+        if base(c) in ("B1-RAG", "B1-RAG+분포"):
+            blk = f"이름: {pseud[p]}\n\n[이 인물이 예전에 한 말 — 대상과 가까운 발췌]\n" + "\n".join(rag[r['질의 ID']][:kof(c)])
+            return blk + (f"\n\n{dist[p]}" if base(c) == "B1-RAG+분포" else "")
         if c == "B2-원문":
             body = "\n".join(f"- ({u['date']}) {u['text']}" for u in train[p])
             return f"이름: {pseud[p]}\n\n[이 인물이 예전에 한 말 — 학습 구간 원문 전체]\n{body}"
@@ -81,7 +100,7 @@ def main():
             return f"이름: {real[p]} (한국 유튜버)"
         raise ValueError(c)
 
-    out_p = os.path.join(d, "predictions_t6_baselines.jsonl")
+    out_p = os.path.join(d, f"predictions_t6_baselines{sfx}.jsonl")
     done = {(x["cond"], x["mention_id"]): x for x in read_jsonl(out_p)} if os.path.exists(out_p) else {}
     llm = get_llm("generation")
     todo = [(c, r) for c in conds for r in sorted(rows, key=lambda r: r["사람"]) if (c, r["질의 ID"]) not in done
@@ -94,8 +113,14 @@ def main():
                               temperature=0, max_tokens=200, seed=0, json_mode=True)
         j = parse_json(text) or {}
         s = j.get("stance")
-        return {"cond": c, "mention_id": r["질의 ID"], "person": r["사람"], "pred": s if s in STANCES else "조건부",
-                "confidence": "답", "reason": j.get("reason", ""), "tokens_in": meta.get("tokens_in")}
+        x = {"cond": c, "mention_id": r["질의 ID"], "person": r["사람"], "pred": s if s in STANCES else "조건부",
+             "confidence": "답", "reason": j.get("reason", ""), "tokens_in": meta.get("tokens_in"),
+             "raw": text, "parse_ok": s in STANCES, "model": meta.get("model"), "tokens_out": meta.get("tokens_out")}   # 원시 응답·해석 성공 여부 (로그)
+        if base(c).startswith("B1-RAG"):
+            x["rag"] = rag_ids[r["질의 ID"]][:kof(c)]                                       # 프롬프트에 들어간 발췌 [utt_id, 유사도]
+        if c != "G3-실명":                                                                  # 실명이 든 프롬프트는 저장하지 않음
+            x["system"] = SYSTEM.format(person=person_block(c, r))
+        return x
 
     print(f"기준선 {conds} · 질의 {len(rows)} · 남은 호출 {len(todo)}", flush=True)
     with open(out_p, "a", encoding="utf-8") as f, ThreadPoolExecutor(a.workers) as ex:
@@ -107,14 +132,15 @@ def main():
 
     # 채점: O2-HB·MAJ·O1 은 eval_t6 의 예측을 그대로
     preds = {}
-    for x in read_jsonl(os.path.join(d, "predictions_t6.jsonl")):
+    for x in read_jsonl(os.path.join(d, f"predictions_t6{sfx}.jsonl")):
         if x["cond"] in ("MAJ", "O1", "O2-HB"):
             preds.setdefault(x["cond"], []).append(x)
     for (c, _), x in done.items():
-        preds.setdefault(c, []).append(x)
+        if c in conds:
+            preds.setdefault(c, []).append(x)
     order = ["MAJ"] + conds + ["O1", "O2-HB"]
-    L = ["# T6 기준선 비교 (중간 발표판)", "",
-         f"- 질의 {len(rows)}개 (eval_t6.py 와 같은 질의·정답, 처음 보는 대상 {sum(r['처음 보는 대상'] == '예' for r in rows)}개)",
+    L = ["# T6 기준선 비교 (중간 발표판)" + (" — 개발 구간 (설정 고르기용)" if sfx else ""), "",
+         f"- 질의 {len(rows)}개 ({'tune_t6.py' if sfx else 'eval_t6.py'} 와 같은 질의·정답, 처음 보는 대상 {sum(r['처음 보는 대상'] == '예' for r in rows)}개)",
          "- 정답: LLM 정답(사람 확인 전)", "",
          "| 조건 | n | macro-F1 | 정확도 | 예측 분포 (지지/조건부/거절) | O2-HB − 이 조건 (macro-F1, 95% 구간) |", "|---|---|---|---|---|---|"]
     for c in order:
@@ -126,7 +152,7 @@ def main():
         bs = "" if c == "O2-HB" else "{:+.3f} [{:+.3f}, {:+.3f}]".format(*paired_bootstrap(preds["O2-HB"], rs, gold))
         L.append(f"| {c} | {s['n']} | {s['macro_f1_all']:.3f} | {s['acc_all']:.3f} | {dist} | {bs} |")
     L += ["", f"정답 분포 (지지/조건부/거절): " + "/".join(str(sum(g == k for g in gold.values())) for k in STANCES)]
-    open(os.path.join(d, "baselines_t6.md"), "w", encoding="utf-8").write("\n".join(L) + "\n")
+    open(os.path.join(d, f"baselines_t6{sfx}.md"), "w", encoding="utf-8").write("\n".join(L) + "\n")
     print("\n".join(L))
 
 

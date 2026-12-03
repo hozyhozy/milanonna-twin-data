@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>T6 Experiment Explorer (로컬 전용)</title>
+<style>
+:root { --navy:#1f3a5f; --navy2:#2d5286; --line:#d9dee6; --soft:#f4f6f9; --ok:#1d7a46; --bad:#b3261e; --warn:#9a6700; --muted:#5f6b7a; }
+* { box-sizing:border-box; }
+body { margin:0; font:13px/1.45 -apple-system, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif; color:#1b2430; background:#fff; }
+header { padding:12px 20px 0; border-bottom:1px solid var(--line); background:#fff; }
+nav { position:sticky; top:0; background:#fff; z-index:5; }
+h1 { font-size:17px; margin:0 0 4px; color:var(--navy); }
+.ver { font-size:12px; color:var(--muted); display:flex; flex-wrap:wrap; gap:4px 18px; margin-bottom:8px; }
+.ver b { color:#1b2430; font-weight:600; }
+nav { display:flex; gap:2px; }
+nav button { border:0; background:none; padding:8px 14px; font:inherit; color:var(--muted); cursor:pointer; border-bottom:2px solid transparent; }
+nav button.on { color:var(--navy); border-bottom-color:var(--navy); font-weight:600; }
+main { padding:16px 20px 60px; max-width:1500px; }
+section { display:none; } section.on { display:block; }
+h2 { font-size:15px; color:var(--navy); margin:22px 0 8px; } h2:first-child { margin-top:4px; }
+h3 { font-size:13px; margin:16px 0 6px; }
+table { border-collapse:collapse; width:100%; margin:4px 0; font-variant-numeric:tabular-nums; }
+th, td { border-bottom:1px solid var(--line); padding:4px 7px; text-align:left; vertical-align:top; }
+th { background:var(--soft); font-weight:600; white-space:nowrap; position:sticky; top:0; }
+td.num, th.num { text-align:right; }
+tr.main td:first-child { font-weight:600; }
+.src { font-size:11px; color:var(--muted); margin:2px 0 10px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.src code { background:var(--soft); padding:0 4px; border-radius:3px; }
+.ok { color:var(--ok); font-weight:600; } .bad { color:var(--bad); font-weight:600; } .warn { color:var(--warn); font-weight:600; }
+.muted { color:var(--muted); }
+.tag { display:inline-block; padding:0 6px; border-radius:9px; font-size:11px; border:1px solid var(--line); background:var(--soft); }
+.tag.file { border-color:#b8c7dc; color:var(--navy); } .tag.cache { border-color:#b9dcc6; color:var(--ok); }
+.tag.re { border-color:#e5d3a1; color:var(--warn); } .tag.infer { border-color:#ddd; color:var(--muted); } .tag.none { border-color:#e8b9b5; color:var(--bad); }
+.btn { border:1px solid var(--line); background:#fff; padding:2px 8px; border-radius:4px; cursor:pointer; font:inherit; font-size:12px; }
+.btn:hover { border-color:var(--navy2); color:var(--navy); }
+.click { cursor:pointer; color:var(--navy2); text-decoration:underline dotted; }
+.note { background:var(--soft); border-left:3px solid var(--navy); padding:8px 12px; margin:8px 0; }
+.grid2 { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+.grid3 { display:grid; grid-template-columns:repeat(3, 1fr); gap:14px; }
+.cm td { text-align:center; min-width:60px; } .cm td.d { font-weight:700; }
+pre.code { background:#f7f8fa; border:1px solid var(--line); padding:8px 10px; white-space:pre-wrap; word-break:break-word; font:12px/1.5 ui-monospace, Menlo, monospace; max-height:340px; overflow:auto; margin:4px 0; }
+details > summary { cursor:pointer; color:var(--navy2); margin:4px 0; }
+.ctrl { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:6px 0 10px; }
+select, input[type=text] { font:inherit; padding:3px 6px; border:1px solid var(--line); border-radius:4px; }
+.pc { text-align:center; font-weight:600; cursor:pointer; } .pc.y { color:var(--ok); } .pc.n { color:var(--bad); }
+#drawer { position:fixed; top:0; right:0; width:min(720px, 92vw); height:100vh; background:#fff; border-left:1px solid var(--line); box-shadow:-6px 0 18px rgba(0,0,0,.08);
+  transform:translateX(100%); transition:transform .15s; z-index:20; display:flex; flex-direction:column; }
+#drawer.on { transform:none; }
+#drawer .hd { padding:10px 14px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; }
+#drawer .bd { padding:10px 14px 40px; overflow:auto; }
+.stage { border:1px solid var(--line); border-radius:6px; padding:8px 12px; margin:8px 0; }
+.stage > .t { font-weight:600; color:var(--navy); margin-bottom:4px; display:flex; gap:8px; align-items:center; }
+.kv { display:grid; grid-template-columns:150px 1fr; gap:2px 10px; }
+.kv > div:nth-child(odd) { color:var(--muted); }
+.bar { display:inline-block; height:8px; background:var(--navy2); vertical-align:middle; border-radius:2px; }
+.warnbox { border:1px solid #e8c97a; background:#fffaf0; padding:8px 12px; margin:8px 0; border-radius:4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>T6 Experiment Explorer <span class="muted" style="font-size:12px;font-weight:400">· 읽기 전용 검증 대시보드 · 로컬 전용 (게시·공유 금지)</span></h1>
+  <div class="ver" id="ver"></div>
+</header>
+<nav id="nav" style="padding:0 20px;border-bottom:1px solid var(--line)"></nav>
+<main>
+  <section id="t1"></section>
+  <section id="t2"></section>
+  <section id="t3"></section>
+  <section id="t4"></section>
+  <section id="t5"></section>
+  <section id="t6"></section>
+</main>
+<div id="drawer"><div class="hd"><b id="dt"></b><button class="btn" onclick="closeDrawer()">닫기 ✕</button></div><div class="bd" id="db"></div></div>
+<script>
+/*__DATA__*/
+</script>
+<script>
+const D = window.DATA, S = D.stances;
+const $ = (s, el=document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const f3 = x => x == null ? "–" : (+x).toFixed(3);
+const sgn = x => (x >= 0 ? "+" : "−") + Math.abs(x).toFixed(3);
+const Q = Object.fromEntries(D.queries.map(q => [q.id, q]));
+const TABS = [["t1","1. 결과 검증"],["t2","2. 데이터 흐름"],["t3","3. LLM 조건"],["t4","4. O2-HB 판단 추적"],["t5","5. 사례 비교"],["t6","진단·상태"]];
+const SRC = { file:["file","파일"], cache:["cache","캐시"], re:["re","재계산"], infer:["infer","코드 추론"], none:["none","저장되지 않음"] };
+const tag = (k, t) => `<span class="tag ${SRC[k][0]}" title="${esc(t||"")}">${SRC[k][1]}</span>`;
+const src = (k, path) => `<div class="src">${tag(k)} <code>${esc(path)}</code></div>`;
+const allConds = () => D.conds.main.concat(D.conds.extra);
+
+// ---------- 공통 ----------
+function header() {
+  const m = D.meta, tp = m.params_tuned;
+  const th = !m.eval_used_tuned ? `기본값 ${m.params_default.theta}` + (tp ? ` <span class="bad">(params_t6.json 이 있지만 평가는 기본값으로 실행됨)</span>` : "") : tp ? Object.entries(tp.theta_by_cond || {}).map(([k,v]) => `${k} ${v}`).join(", ") + ` (그 밖 ${tp.theta})` : `기본값 ${m.params_default.theta}`;
+  $("#ver").innerHTML = [
+    `run <b>${esc(m.run_dir)}</b>`,
+    `코드 커밋 <b>${esc(m.git_head)}</b> (${esc(m.git_branch)}) <span class="muted">${esc(m.git_head_subject)}</span>`,
+    m.code_dirty.length ? `<span class="bad">코드에 커밋 안 된 수정 ${m.code_dirty.length}개</span>` : `<span class="ok">코드 수정 없음</span>`,
+    `평가 실행 <b>${esc(m.eval_mtime)}</b>`, `기준선 채점 <b>${esc(m.baselines_mtime)}</b>`,
+    `θ <b>${th}</b>`, `정답 <b>LLM 정답 (사람 확인 전)</b>`, `만든 시각 ${esc(m.built_at)}`].map(x => `<span>${x}</span>`).join("");
+  $("#nav").innerHTML = TABS.map(([id, t]) => `<button data-t="${id}">${t}</button>`).join("");
+  $("#nav").onclick = e => { const t = e.target.dataset.t; if (t) show(t); };
+}
+function show(id) {
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === id));
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.t === id));
+  location.hash = id;
+}
+function openDrawer(title, html) { $("#dt").textContent = title; $("#db").innerHTML = html; $("#drawer").classList.add("on"); }
+function closeDrawer() { $("#drawer").classList.remove("on"); }
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
+function csv(name, rows) {
+  const s = "﻿" + rows.map(r => r.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([s], {type:"text/csv"})); a.download = name; a.click();
+}
+const CSVS = {};
+function csvBtn(key) { return `<button class="btn" onclick="csv('${key}.csv', CSVS['${key}']())">CSV</button>`; }
+function mdTable(md) {
+  if (!md) return `<p class="muted">파일 없음</p>`;
+  const out = []; let tb = null;
+  for (const line of md.split("\n")) {
+    if (line.startsWith("|")) {
+      const cells = line.split("|").slice(1, -1).map(c => c.trim());
+      if (cells.every(c => /^-+$/.test(c))) continue;
+      if (!tb) { tb = []; tb.push(`<tr>${cells.map(c => `<th>${esc(c)}</th>`).join("")}</tr>`); }
+      else tb.push(`<tr>${cells.map(c => `<td>${esc(c).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")}</td>`).join("")}</tr>`);
+    } else {
+      if (tb) { out.push(`<table>${tb.join("")}</table>`); tb = null; }
+      if (line.startsWith("# ")) out.push(`<h3>${esc(line.slice(2))}</h3>`);
+      else if (line.trim()) out.push(`<div>${esc(line).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")}</div>`);
+    }
+  }
+  if (tb) out.push(`<table>${tb.join("")}</table>`);
+  return out.join("");
+}
+const pred = (c, id) => (D.preds[c] || {})[id];
+const hit = (c, id) => { const p = pred(c, id); return p ? p.pred === Q[id].gold : null; };
+function caseList(ids, title) {
+  const rows = ids.map(id => { const q = Q[id];
+    return `<tr><td><span class="click" onclick="goCase('${id}')">${id}</span></td><td>${q.person}</td><td>${esc(q.topic)} <span class="muted">(${esc(q.kind)} · ${esc(q.domain)})</span></td><td>${q.gold}</td>${D.conds.main.map(c => cellPred(c, id)).join("")}</tr>`; }).join("");
+  openDrawer(`${title} — ${ids.length}건`, `<table><tr><th>질의</th><th>사람</th><th>대상</th><th>정답</th>${D.conds.main.map(c => `<th>${c}</th>`).join("")}</tr>${rows}</table>`);
+}
+function cellPred(c, id) {
+  const p = pred(c, id); if (!p) return `<td class="muted">–</td>`;
+  const y = p.pred === Q[id].gold; const fb = D.calls[c] && D.calls[c][id] && D.calls[c][id].fallback;
+  return `<td class="pc ${y ? "y" : "n"}" title="${esc(c)}: ${p.pred}" onclick="openCond('${c}','${id}')">${p.pred}${fb ? "⚠" : ""}</td>`;
+}
+function openCond(c, id) {
+  if (D.conds.llm.includes(c)) { closeDrawer(); show("t3"); setLLM(id, c); }
+  else if (c === "O1" || c === "O2-HB") { closeDrawer(); show("t4"); setTrace(id, c); }
+  else { const p = pred(c, id); openDrawer(`${c} · ${id}`, `<pre class="code">${esc(JSON.stringify(p, null, 1))}</pre>${src("file", D.metrics[c].file)}`); }
+}
+function goCase(id) { closeDrawer(); show("t5"); $("#t5q").value = id; renderCases(); }
+
+// ---------- 탭 1. 결과 검증 ----------
+function tab1() {
+  const M = D.metrics, n = D.queries.length;
+  const conds = D.conds.main;
+  const row = c => { const m = M[c];
+    const bt = m.boot ? `${sgn(m.boot[0])} [${sgn(m.boot[1])}, ${sgn(m.boot[2])}]` : "—";
+    const sig = m.boot ? (m.boot[1] > 0 ? ` <span class="ok">O2-HB 우세</span>` : m.boot[2] < 0 ? ` <span class="bad">이 조건 우세</span>` : "") : "";
+    const chk = m.match_run_md == null ? `<span class="muted">대조할 표 없음</span>` : m.match_run_md ? `<span class="ok">✓</span>` : `<span class="bad">✗ (${f3(m.run_md.f1)} / ${f3(m.run_md.acc)})</span>`;
+    return `<tr class="${conds.includes(c) ? "main" : ""}"><td>${c}</td><td>${m.kind}</td><td class="num">${m.n}${m.n === n ? "" : ` <span class="bad">≠ ${n}</span>`}</td>
+      <td class="num">${f3(m.macro_f1)}</td><td class="num">${f3(m.acc)}</td><td class="num">${m.dist.join("/")}</td><td>${bt}${sig}</td>
+      <td class="num">${f3(m.unseen.macro_f1)}</td><td class="num">${m.theta ?? "–"}</td><td>${chk}</td></tr>`; };
+  CSVS.results = () => [["조건","종류","n","macro-F1","정확도","예측 지지/조건부/거절","O2-HB−조건","95% 하한","95% 상한","처음 보는 대상 macro-F1","θ"]]
+    .concat(allConds().map(c => { const m = M[c]; return [c, m.kind, m.n, m.macro_f1.toFixed(4), m.acc.toFixed(4), m.dist.join("/"), m.boot ? m.boot[0].toFixed(4) : "", m.boot ? m.boot[1].toFixed(4) : "", m.boot ? m.boot[2].toFixed(4) : "", m.unseen.macro_f1.toFixed(4), m.theta ?? ""]; }));
+  let h = `<h2>현재 결과 (업데이트된 코드 · 개발 구간에서 고른 θ·RAG 설정) ${csvBtn("results")}</h2>
+  <div class="note">질의 ${n}개 (처음 보는 대상 ${D.queries.filter(q => q.unseen).length}) · 정답 분포 지지/조건부/거절 = ${D.gold_dist.join("/")} · 값은 모두 예측 파일을 <code>metrics.summarize</code>·<code>paired_bootstrap</code>으로 이 화면을 만들 때 다시 계산한 것.
+  '실행 표 대조'는 스크립트가 만든 <code>eval_t6.md</code>·<code>baselines_t6.md</code>의 숫자와 같은지 (✓ = 소수 셋째 자리까지 같음).</div>
+  <table><tr><th>조건</th><th>종류</th><th class="num">n</th><th class="num">macro-F1</th><th class="num">정확도</th><th class="num">예측 지지/조건부/거절</th><th>O2-HB − 이 조건 (macro-F1, 95% 구간)</th><th class="num">처음 보는 대상 F1</th><th class="num">θ</th><th>실행 표 대조</th></tr>
+  ${conds.map(row).join("")}</table>
+  <details><summary>추가 조건 (제거·대조 실험 ${D.conds.extra.length}개)</summary><table><tr><th>조건</th><th>종류</th><th class="num">n</th><th class="num">macro-F1</th><th class="num">정확도</th><th class="num">분포</th><th>O2-HB − 이 조건</th><th class="num">처음 보는 대상 F1</th><th class="num">θ</th><th>실행 표 대조</th></tr>${D.conds.extra.map(row).join("")}</table></details>
+  ${src("file", D.meta.run_dir + "/predictions_t6.jsonl · predictions_t6_baselines.jsonl")}
+  <div class="note">해석 메모: MAJ(항상 다수 입장) 정확도가 가장 높은데 macro-F1은 낮다 → 정답이 '지지'에 몰려 있어(${(D.gold_dist[0]/n*100).toFixed(0)}%) 정확도만으로는 비교가 어렵다. 그래서 주 지표는 macro-F1.</div>`;
+
+  if (D.old) {
+    const O = D.old.rows;
+    CSVS.reported = () => [["조건","보고 macro-F1","보고 정확도","보고 분포","보고 구간","이전 run 재계산 F1","재계산 정확도","재계산 분포","일치","현재 F1","현재 정확도","현재 분포"]]
+      .concat(Object.keys(O).map(c => { const r = O[c], cur = M[c]; return [c, r.reported.f1, r.reported.acc, r.reported.dist, r.reported.boot, r.recomputed ? r.recomputed.f1.toFixed(4) : "", r.recomputed ? r.recomputed.acc.toFixed(4) : "", r.recomputed ? r.recomputed.dist : "", r.match ? "✓" : "✗", cur ? cur.macro_f1.toFixed(4) : "", cur ? cur.acc.toFixed(4) : "", cur ? cur.dist.join("/") : ""]; }));
+    h += `<h2>요청서 v2의 '보고된 결과' 표 ↔ 원본 파일 재계산 ${csvBtn("reported")}</h2>
+    <div class="warnbox">요청서 표는 <b>12/03 PR #10 반영 전 코드</b>로 낸 숫자 (run <code>${esc(D.old.run_dir)}</code>, 평가 ${esc(D.old.eval_mtime)}). 그 run의 파일로 다시 계산하면 같은지(✓)를 보고, 오른쪽에 <b>지금 코드의 값</b>을 나란히 둠. 프롬프트 기준선은 코드가 바뀌어도 같은 예측(같은 프롬프트·캐시)이라 숫자가 그대로임.</div>
+    <table><tr><th>조건</th><th class="num">보고 F1</th><th class="num">보고 정확도</th><th class="num">보고 분포</th><th>보고 구간</th><th class="num">재계산 F1</th><th class="num">재계산 정확도</th><th class="num">재계산 분포</th><th>재계산 구간</th><th>일치</th><th class="num">→ 현재 F1</th><th class="num">현재 정확도</th><th class="num">현재 분포</th></tr>
+    ${Object.keys(O).map(c => { const r = O[c], x = r.recomputed, cur = M[c];
+      return `<tr><td>${c}</td><td class="num">${r.reported.f1.toFixed(3)}</td><td class="num">${r.reported.acc.toFixed(3)}</td><td class="num">${r.reported.dist}</td><td>${r.reported.boot || "—"}</td>
+      <td class="num">${x ? f3(x.f1) : "–"}</td><td class="num">${x ? f3(x.acc) : "–"}</td><td class="num">${x ? x.dist : "–"}</td><td>${x && x.boot ? `${sgn(x.boot[0])} [${sgn(x.boot[1])}, ${sgn(x.boot[2])}]` : "—"}</td>
+      <td>${r.match ? `<span class="ok">✓</span>` : `<span class="bad">✗</span>`}</td>
+      <td class="num"><b>${cur ? f3(cur.macro_f1) : "–"}</b></td><td class="num">${cur ? f3(cur.acc) : "–"}</td><td class="num">${cur ? cur.dist.join("/") : "–"}</td></tr>`; }).join("")}</table>
+    ${src("re", D.old.run_dir + "/predictions_t6.jsonl · predictions_t6_baselines.jsonl → metrics.py")}`;
+  }
+
+  h += `<h2>조건별 혼동 행렬과 범주별 정밀도·재현율·F1</h2>
+  <div class="ctrl">조건 <select id="cmc">${allConds().map(c => `<option${c === "O2-HB" ? " selected" : ""}>${c}</option>`).join("")}</select>
+  <span class="muted">칸을 누르면 그 칸에 들어간 사례 목록이 열림</span></div><div id="cmbox"></div>
+  <h2>사람별</h2><div id="bp"></div>
+  <h2>평가에서 빠진 사례</h2><div id="excl"></div>`;
+  $("#t1").innerHTML = h;
+  $("#cmc").onchange = renderCM; renderCM();
+  const P = Object.keys(D.by_person);
+  $("#bp").innerHTML = `<table><tr><th>조건</th>${P.map(p => `<th class="num">${p} n</th><th class="num">${p} macro-F1</th><th class="num">${p} 정확도</th>`).join("")}</tr>
+    ${conds.map(c => `<tr><td>${c}</td>${P.map(p => { const x = D.by_person[p][c]; return `<td class="num">${x.n}</td><td class="num">${f3(x.macro_f1)}</td><td class="num">${f3(x.acc)}</td>`; }).join("")}</tr>`).join("")}</table>`;
+  const ex = D.flow.find(f => f.stage.startsWith("입장 추출 T1–T2 (Holdout"));
+  const bad = D.queries.filter(q => !q.requery_ok);
+  $("#excl").innerHTML = `<div class="note">${esc(ex ? ex.count : "")}. 찬반(찬성/조건부/반대)이 없는 입장은 질의가 되지 않음 (<code>eval_t6.make_queries</code>: <code>polarity in POL2STANCE</code>). 사람 확인 양식으로 '입장 아님'이 된 것은 아직 없음 (사람 확인 전).</div>
+  <div>질의 목록을 같은 함수로 다시 만들었을 때 정답이 다른 질의: ${bad.length ? `<span class="bad">${bad.length}건</span> ${bad.slice(0, 20).map(q => q.id).join(", ")}` : `<span class="ok">0건 ✓</span>`} ${tag("re")}</div>`;
+}
+function renderCM() {
+  const c = $("#cmc").value, m = D.metrics[c];
+  const ids = (g, p) => D.queries.filter(q => q.gold === g && pred(c, q.id) && pred(c, q.id).pred === p).map(q => q.id);
+  const cm = `<table class="cm" style="width:auto"><tr><th>정답 ＼ 예측</th>${S.map(s => `<th>${s}</th>`).join("")}<th>합</th></tr>
+    ${S.map((g, i) => `<tr><th>${g}</th>${S.map((p, j) => `<td class="${i === j ? "d" : ""}"><span class="click" onclick="caseList(${JSON.stringify(ids(g, p)).replace(/"/g, "'")}, '${c}: 정답 ${g} → 예측 ${p}')">${m.confusion[i][j]}</span></td>`).join("")}<td>${m.confusion[i].reduce((a, b) => a + b, 0)}</td></tr>`).join("")}
+    <tr><th>합</th>${S.map((p, j) => `<td>${m.confusion.reduce((a, r) => a + r[j], 0)}</td>`).join("")}<td>${m.n}</td></tr></table>`;
+  const pr = `<table style="width:auto"><tr><th>범주</th><th class="num">TP</th><th class="num">FP</th><th class="num">FN</th><th class="num">정밀도 TP/(TP+FP)</th><th class="num">재현율 TP/(TP+FN)</th><th class="num">F1 2TP/(2TP+FP+FN)</th></tr>
+    ${S.map(s => { const x = m.prf[s]; return `<tr><td>${s}</td><td class="num">${x.tp}</td><td class="num">${x.fp}</td><td class="num">${x.fn}</td><td class="num">${f3(x.precision)}</td><td class="num">${f3(x.recall)}</td><td class="num">${f3(x.f1)}</td></tr>`; }).join("")}
+    <tr><td colspan="6"><b>macro-F1</b> = (${S.map(s => f3(m.prf[s].f1)).join(" + ")}) ÷ ${S.filter(s => m.prf[s].f1 != null).length}</td><td class="num"><b>${f3(m.macro_f1)}</b></td></tr>
+    <tr><td colspan="6"><b>정확도</b> = 맞힌 수 ${m.confusion.reduce((a, r, i) => a + r[i], 0)} ÷ 전체 ${m.n}</td><td class="num"><b>${f3(m.acc)}</b></td></tr></table>`;
+  $("#cmbox").innerHTML = `<div class="grid2"><div>${cm}</div><div>${pr}</div></div>${src("re", m.file + " → metrics.py")}`;
+}
+
+// ---------- 탭 2. 데이터 흐름 ----------
+function tab2() {
+  const F = D.flow;
+  CSVS.flow = () => [["단계","파일","코드","건수","필드","수정 시각","메모"]].concat(F.map(f => [f.stage, f.file.path, f.code, f.count, f.fields, f.file.mtime || "", f.note]));
+  $("#t2").innerHTML = `<h2>원본 → 가명 → 입장 추출 → 범주 배정 → 입장 상자 → 조건별 입력 → 예측 → 평가 ${csvBtn("flow")}</h2>
+  <div class="note">수정 시각은 파일 시스템 시각 (로그에 단계별 시각이 따로 없음). 행을 누르면 예시 몇 건을 봄 — 원문은 앞부분만.</div>
+  <table><tr><th>#</th><th>단계</th><th>파일</th><th>만든 코드</th><th>건수</th><th>주요 필드</th><th>수정 시각</th><th>메모</th></tr>
+  ${F.map((f, i) => `<tr><td>${i + 1}</td><td><span class="click" onclick="flowRow(${i})">${esc(f.stage)}</span></td><td><code>${esc(f.file.path)}</code>${f.file.exists ? "" : ` <span class="bad">없음</span>`}</td><td>${esc(f.code)}</td><td>${esc(f.count)}</td><td class="muted">${esc(f.fields)}</td><td class="muted">${esc(f.file.mtime || "")}</td><td>${esc(f.note)}</td></tr>`).join("")}</table>
+  <h2>개발 구간 조정 (Holdout 은 보지 않음)</h2>
+  <div class="grid2"><div>${mdTable(D.dev.tune_md)}${src("file", D.meta.run_dir + "/tune_t6.md")}</div><div>${mdTable(D.dev.baselines_dev_md)}${src("file", D.meta.run_dir + "/baselines_t6_dev.md")}</div></div>`;
+}
+function flowRow(i) {
+  const f = D.flow[i], cut = s => esc(String(s).slice(0, 140)) + (String(s).length > 140 ? "…" : "");
+  let body = "";
+  if (i === 0) body = `<table><tr><th>utt_id</th><th>사람</th><th>날짜</th><th>구간</th><th>앞부분</th></tr>${Object.entries(D.utts).slice(0, 8).map(([k, u]) => `<tr><td>${k}</td><td>${u.person}</td><td>${u.date}</td><td>${u.split}</td><td>${cut(u.text)}</td></tr>`).join("")}</table>`;
+  else if (i === 1) body = `<pre class="code">${esc(JSON.stringify(D.pseud, null, 1))}</pre>`;
+  else if (i === 3 || i === 7 || i === 8) body = `<table><tr><th>질의</th><th>사람</th><th>대상</th><th>정답</th><th>근거 발화</th></tr>${D.queries.slice(0, 10).map(q => `<tr><td>${q.id}</td><td>${q.person}</td><td>${esc(q.topic)} (${esc(q.kind)})</td><td>${q.gold}</td><td>${q.evidence.join(", ")}</td></tr>`).join("")}</table>`;
+  else if (i === 4) body = `<table><tr><th>범주 ID</th><th>이름</th></tr>${Object.entries(D.cname).slice(0, 30).map(([k, v]) => `<tr><td>${k}</td><td>${esc(v)}</td></tr>`).join("")}</table>`;
+  else if (i === 2 || i === 5) body = `<table><tr><th>상자</th><th>사람</th><th>대상 (종류·분야)</th><th>찬반</th><th>의견 범주</th></tr>${Object.entries(D.boxes).slice(0, 12).map(([k, b]) => `<tr><td>${k}</td><td>${b.holder}</td><td>${esc(b.topic)} (${esc(b.kind)} · ${esc(b.domain)})</td><td>${b.polarity}</td><td>${b.opinions.map(o => esc(D.cname[o.cat] || "미배정") + (o.dir > 0 ? "+" : o.dir < 0 ? "−" : "")).join(", ")}</td></tr>`).join("")}</table>`;
+  else if (i === 6) body = `<pre class="code">${esc(JSON.stringify(D.dev.params, null, 1))}</pre>`;
+  openDrawer(f.stage, `<div class="kv"><div>파일</div><div><code>${esc(f.file.path)}</code> (${f.file.lines ?? "–"}줄)</div><div>코드</div><div>${esc(f.code)}</div><div>건수</div><div>${esc(f.count)}</div></div><h3>예시</h3>${body}`);
+}
+
+// ---------- 탭 3. LLM 조건 ----------
+function qOptions() { return D.queries.map(q => `<option value="${q.id}">${q.id} · ${q.person} · ${esc(q.topic)} (${esc(q.kind)}) · 정답 ${q.gold}</option>`).join(""); }
+function tab3() {
+  const T = D.meta.templates, L = D.conds.llm;
+  $("#t3").innerHTML = `<h2>LLM 조건 들여다보기 (${L.join(" · ")})</h2>
+  <div class="ctrl">질의 <input type="text" id="t3s" placeholder="질의 ID·대상 검색" style="width:160px"><select id="t3q" style="max-width:520px">${qOptions()}</select>
+  <span class="muted">조건 비교:</span><select id="t3a">${L.map(c => `<option>${c}</option>`).join("")}</select> vs <select id="t3b">${L.map((c, i) => `<option${i === 1 ? " selected" : ""}>${c}</option>`).join("")}</select> <button class="btn" onclick="cmpLLM()">나란히 보기</button></div>
+  <details><summary>프롬프트 템플릿 (공통 지시) · 설정 · 해석 규칙</summary>${src("infer", T.source)}<h3>SYSTEM</h3><pre class="code">${esc(T.SYSTEM)}</pre><h3>USER</h3><pre class="code">${esc(T.USER)}</pre>
+  <div class="kv"><div>모델 설정</div><div>${esc(T.settings)}</div><div>해석 실패 처리</div><div>${esc(T.fallback)}</div></div></details>
+  <div id="t3box"></div>`;
+  $("#t3s").oninput = e => { const v = e.target.value.trim(); const m = D.queries.find(q => q.id.includes(v) || q.topic.includes(v)); if (v && m) { $("#t3q").value = m.id; renderLLM(); } };
+  $("#t3q").onchange = () => renderLLM(); renderLLM();
+}
+let llmFocus = null;
+function setLLM(id, c) { $("#t3q").value = id; llmFocus = c; renderLLM(); }
+function llmBlock(c, id) {
+  const r = (D.calls[c] || {})[id], p = pred(c, id), q = Q[id];
+  if (!r) return `<div class="stage"><div class="t">${c}</div><span class="muted">예측 없음</span></div>`;
+  const sys = D.systems[r.system_id] || "";
+  const input = c.startsWith("B1-RAG") ? `발췌 ${r.rag.filter(x => x.in_prompt).length}개${c.includes("분포") ? " + 입장 분포 한 줄" : ""}` : c === "B2-원문" ? `학습 구간 원문 전체 (${(sys.match(/\n- \(/g) || []).length}구간)` : c === "B0-인구" ? "가명 + 소개 한 줄" : "실명(가림)만, 자료 없음";
+  const rag = r.rag ? `<h3>B1 검색 (e5, 질의 '${esc(q.topic)} (${esc(q.kind)})') ${tag("re", "baselines_t6.py 와 같은 함수로 다시 검색, 프롬프트 안에 실제로 있는지 대조")}</h3>
+    <table><tr><th class="num">순위</th><th>발화 ID</th><th class="num">유사도</th><th>프롬프트에 들어감</th><th>날짜</th><th>앞부분</th></tr>${r.rag.map(x => { const u = D.utts[x.utt] || {}; return `<tr><td class="num">${x.rank}</td><td>${x.utt}</td><td class="num">${x.score.toFixed(3)}</td><td>${x.in_prompt ? `<span class="ok">✓ 들어감</span>` : `<span class="muted">—</span>`}</td><td>${u.date || ""}</td><td>${esc(String(u.text || "").slice(0, 90))}…</td></tr>`; }).join("")}</table>` : "";
+  const ok = r.parse_ok == null ? `<span class="muted">응답 없음</span>` : r.parse_ok ? `<span class="ok">해석 성공</span>` : `<span class="bad">⚠ 해석 실패 → '조건부'로 바뀜</span>`;
+  return `<div class="stage" ${llmFocus === c ? 'style="border-color:var(--navy)"' : ""}><div class="t">${c} <span class="tag">${p.pred === q.gold ? "맞음" : "틀림"}</span></div>
+  <div class="kv"><div>1. 입력</div><div>${esc(input)}</div>
+  <div>캐시</div><div>${r.cached ? tag("cache") + ` <code>${esc(r.cache)}</code>` : tag("none") + " 캐시 없음 — 프롬프트는 코드로 재구성"}</div>
+  <div>모델·토큰</div><div>${esc(r.model || "–")} · temperature ${r.temperature ?? "–"} · max_tokens ${r.max_tokens ?? "–"} · JSON 모드 ${r.json_mode ? "예" : "–"} · 입력 ${r.tokens_in ?? "–"} / 출력 ${r.tokens_out ?? "–"} 토큰 · ${esc(r.ts || "")}</div></div>
+  ${rag}
+  <h3>3. 프롬프트 — 완성본 ${r.cached ? tag("cache", "캐시 파일의 실제 요청 본문") : tag("infer", "코드로 재구성")}</h3>
+  <details${sys.length < 3000 ? " open" : ""}><summary>SYSTEM (${sys.length.toLocaleString()}자)</summary><pre class="code">${esc(sys)}</pre></details>
+  <details open><summary>USER</summary><pre class="code">${esc(r.user)}</pre></details>
+  <h3>4. 응답과 분류</h3>
+  <div class="kv"><div>원시 응답</div><div><pre class="code" style="max-height:120px">${esc(r.raw ?? "저장되지 않음")}</pre></div>
+  <div>JSON 해석</div><div>stance = ${esc(r.parsed ?? "–")} · ${ok}</div>
+  <div>최종 입장</div><div><b>${p.pred}</b> ${r.pred_matches_raw === false ? `<span class="bad">예측 파일과 응답이 다름</span>` : r.pred_matches_raw ? `<span class="ok">예측 파일과 같음 ✓</span>` : ""} · 정답 ${q.gold}</div>
+  <div>이유</div><div>${esc(p.reason || "")}</div></div>
+  ${src("file", D.metrics[c].file)}</div>`;
+}
+function renderLLM() {
+  const id = $("#t3q").value, q = Q[id];
+  $("#t3box").innerHTML = `<div class="note">${id} · ${q.person} · <b>${esc(q.topic)}</b> (종류 ${esc(q.kind)} · 분야 ${esc(q.domain)}) · 정답 <b>${q.gold}</b> ${q.unseen ? "· 처음 보는 대상" : ""} · <span class="click" onclick="goCase('${id}')">사례 비교에서 보기</span></div>`
+    + D.conds.llm.map(c => llmBlock(c, id)).join("");
+  if (llmFocus) { const el = [...document.querySelectorAll("#t3box .stage")].find(e => e.querySelector(".t").textContent.startsWith(llmFocus)); if (el) el.scrollIntoView({block:"start"}); }
+}
+function cmpLLM() {
+  const id = $("#t3q").value, a = $("#t3a").value, b = $("#t3b").value, ra = D.calls[a][id], rb = D.calls[b][id];
+  const same = ["model","temperature","max_tokens","json_mode"].map(k => `${k}: ${ra[k] === rb[k] ? `<span class="ok">같음 (${esc(ra[k])})</span>` : `<span class="bad">${esc(ra[k])} ≠ ${esc(rb[k])}</span>`}`).join(" · ");
+  const T = D.meta.templates.SYSTEM.split("{person}")[0];
+  const part = r => esc((D.systems[r.system_id] || "").replace(T, ""));
+  openDrawer(`${a} vs ${b} · ${id}`, `<div class="note">공통 지시(SYSTEM 첫 줄과 USER)는 두 조건이 같음 — USER ${ra.user === rb.user ? `<span class="ok">같음 ✓</span>` : `<span class="bad">다름</span>`}. 조건마다 다른 것은 [인물] 칸뿐.</div><div>${same}</div>
+  <div class="grid2"><div><h3>${a} — [인물] 칸</h3><pre class="code">${part(ra)}</pre><b>${pred(a, id).pred}</b></div><div><h3>${b} — [인물] 칸</h3><pre class="code">${part(rb)}</pre><b>${pred(b, id).pred}</b></div></div>`);
+}
+
+// ---------- 탭 4. O2-HB 판단 추적 ----------
+function tab4() {
+  $("#t4").innerHTML = `<h2>O1 · O2-HB 판단 추적</h2>
+  <div class="ctrl">질의 <input type="text" id="t4s" placeholder="질의 ID·대상 검색" style="width:160px"><select id="t4q" style="max-width:520px">${qOptions()}</select>
+  조건 <select id="t4c"><option>O2-HB</option><option>O1</option></select></div>
+  <div class="note">저장된 값: <code>predictions_t6.jsonl</code>의 pred·confidence·U·c·borrowed·pi(상위 3)·trace(상위 5)·evidence ${tag("file")}. Stage 2 의견 목록과 Stage 3 전체 범주는 저장되지 않아 <code>infer_t6.Twin</code>을 그대로 불러 다시 계산 ${tag("re")} — 다시 계산한 U가 저장된 U와 같은지 표시.</div>
+  <div id="t4box"></div>`;
+  $("#t4s").oninput = e => { const v = e.target.value.trim(); const m = D.queries.find(q => q.id.includes(v) || q.topic.includes(v)); if (v && m) { $("#t4q").value = m.id; renderTrace(); } };
+  $("#t4q").onchange = renderTrace; $("#t4c").onchange = renderTrace; renderTrace();
+}
+function setTrace(id, c) { $("#t4q").value = id; $("#t4c").value = c; renderTrace(); }
+function renderTrace() {
+  const id = $("#t4q").value, c = $("#t4c").value, q = Q[id], p = pred(c, id), T = (D.trace[id] || {})[c];
+  const th = D.metrics[c].theta;
+  const sims = D.sim.filter(r => (r.P === q.person || r.Q === q.person) && r["도메인"] === q.domain);
+  const hb = Object.fromEntries(D.hb.filter(r => r["사람"] === q.person).map(r => [r["속성 ID"], r]));
+  let h = `<div class="stage"><div class="t">Stage 0 · 질문 ${tag("file")}</div><div class="kv"><div>질의</div><div>${id} · ${q.person} · 정답 <b>${q.gold}</b> ${q.unseen ? "· 처음 보는 대상" : "· 본 적 있는 대상"}</div><div>대상 · 종류 · 분야</div><div><b>${esc(q.topic)}</b> · ${esc(q.kind)} · ${esc(q.domain)}</div></div></div>`;
+  h += `<div class="stage"><div class="t">Stage 1 · 사람 유사도 (분야 '${esc(q.domain)}') ${tag("file")}</div>${c === "O1" ? `<span class="muted">O1 은 남의 의견을 빌리지 않음 — 쓰이지 않음</span>` :
+    sims.length ? `<table style="width:auto"><tr><th>P</th><th>Q</th><th class="num">S_A</th><th class="num">짝 수</th><th class="num">S_V</th><th class="num">Sim = max(λ, w_A·S_A + w_V·S_V)</th></tr>${sims.map(r => `<tr><td>${r.P}</td><td>${r.Q}</td><td class="num">${r.S_A}</td><td class="num">${r["짝 수"]}</td><td class="num">${r.S_V}</td><td class="num"><b>${r.Sim}</b></td></tr>`).join("")}</table>` : `<span class="muted">이 분야 행 없음</span>`}${src("file", D.meta.run_dir + "/sim_t6.csv")}</div>`;
+  if (!T) { h += `<div class="warnbox">재계산 자료 없음 (--skip-recompute)</div>`; }
+  else {
+    h += `<div class="stage"><div class="t">Stage 2 · 반영된 의견과 범주 투표 ${tag("re")}</div>
+    <div>관련 의견 후보 ${T.n_candidates}개 ${T.dropped_far ? `→ 같은 대상·종류 의견이 충분해 <b>먼 의견 ${T.dropped_far}개 뺌</b>` : ""} → 반영 ${T.n_ops}개 · 빌린 비중 ${T.borrowed} (저장값 ${p.borrowed ?? "–"})</div>
+    <table><tr><th>상자</th><th>누구</th><th>대상 (종류)</th><th>범주</th><th class="num">방향</th><th class="num">관련도</th><th class="num">Sim</th><th class="num">반영 무게</th></tr>
+    ${T.ops.map(o => { const b = D.boxes[o.box] || {}; return `<tr><td>${o.box}</td><td>${o.holder}${o.holder === q.person ? " (본인)" : ""}</td><td>${esc(b.topic || "")} <span class="muted">(${esc(b.kind || "")})</span></td><td>${esc(D.cname[o.cat] || o.cat)}</td><td class="num">${o.dir > 0 ? "+" : o.dir < 0 ? "−" : "0"}</td><td class="num">${o.rel}</td><td class="num">${o.sim}</td><td class="num">${o.w}</td></tr>`; }).join("")}
+    ${T.n_ops > T.ops.length ? `<tr><td colspan="8" class="muted">… 무게 상위 ${T.ops.length}개만 표시 (전체 ${T.n_ops})</td></tr>` : ""}</table></div>`;
+    const mx = Math.max(...T.feats.map(f => Math.abs(f.contrib || 0)), 1e-9);
+    h += `<div class="stage"><div class="t">Stage 3 · 범주별 취향과 합산 ${tag("re")} <span class="muted" style="font-weight:400">U = Σ π·m·β̂</span></div>
+    <table><tr><th>범주</th><th class="num">π (투표 비중)</th><th class="num">m (방향 −1…+1)</th><th class="num">β̂ (${c === "O1" ? "본인 평균" : "HB 사후"})</th><th class="num">n (본인 의견)</th><th class="num">μ / 사전값</th><th class="num">κ</th><th class="num">π·m·β̂</th><th></th></tr>
+    ${T.feats.map(f => `<tr><td>${esc(f.name || f.cat)} <span class="muted">${f.cat}</span></td><td class="num">${f.pi}</td><td class="num">${f.m}</td><td class="num">${f.beta ?? "없음"}</td><td class="num">${f.n}</td><td class="num">${f.prior}</td><td class="num">${f.kappa}</td><td class="num">${f.contrib ?? "–"}</td><td><span class="bar" style="width:${Math.round(Math.abs(f.contrib || 0) / mx * 80)}px;background:${(f.contrib || 0) < 0 ? "var(--bad)" : "var(--navy2)"}"></span></td></tr>`).join("")}</table>
+    ${c === "O2-HB" ? src("file", D.meta.run_dir + "/hb_taste.csv (β̂·μ·κ 저장값과 같은 HB 적합)") : ""}</div>`;
+    h += `<div class="stage"><div class="t">출력</div><div class="kv">
+      <div>U</div><div>저장 ${p.U} ${tag("file")} · 재계산 ${T.U_re} ${tag("re")} ${T.U_match ? `<span class="ok">✓ 같음</span>` : `<span class="bad">✗ 다름</span>`}</div>
+      <div>입장 (θ = ${th})</div><div><b>${p.pred}</b> — U ≥ ${th} 지지 · U ≤ −${th} 거절 · 그 사이 조건부 · 정답 ${q.gold} ${p.pred === q.gold ? `<span class="ok">맞음</span>` : `<span class="bad">틀림</span>`}</div>
+      <div>확신 c</div><div>${p.c} → ${p.confidence} (c ≥ ${D.meta.params_default.c_hi} 답 · c < ${D.meta.params_default.c_lo} 보류 · 그 사이 단서)</div>
+      <div>근거 본인 상자</div><div>${(p.evidence || []).map(b => { const x = D.boxes[b] || {}; return `${b} ${esc(x.topic || "")} (${x.polarity || ""})`; }).join(" · ") || "–"}</div>
+      <div>저장된 trace</div><div><code>${esc(JSON.stringify(p.trace || []))}</code></div></div>${src("file", D.metrics[c].file)}</div>`;
+  }
+  $("#t4box").innerHTML = h;
+}
+
+// ---------- 탭 5. 사례 비교 ----------
+function tab5() {
+  const M = D.conds.main;
+  $("#t5").innerHTML = `<h2>사례 비교</h2>
+  <div class="ctrl"><input type="text" id="t5q" placeholder="질의 ID·대상 검색" style="width:180px">
+  사람 <select id="t5p"><option value="">전체</option>${Object.keys(D.by_person).map(p => `<option>${p}</option>`).join("")}</select>
+  정답 <select id="t5g"><option value="">전체</option>${S.map(s => `<option>${s}</option>`).join("")}</select>
+  조건 <select id="t5c">${M.map(c => `<option${c === "O2-HB" ? " selected" : ""}>${c}</option>`).join("")}</select>
+  <select id="t5h"><option value="">맞음·틀림 전체</option><option value="y">이 조건이 맞힘</option><option value="n">이 조건이 틀림</option></select>
+  <select id="t5x"><option value="">모든 사례</option><option value="alln">모든 조건이 틀림</option><option value="ally">모든 조건이 맞힘</option><option value="onen">한 조건만 틀림</option><option value="oney">이 조건만 맞힘</option></select>
+  <label><input type="checkbox" id="t5u"> 처음 보는 대상만</label> ${csvBtn("cases")}</div>
+  <div id="errsum"></div><div id="t5box"></div>`;
+  ["#t5q","#t5p","#t5g","#t5c","#t5h","#t5x","#t5u"].forEach(s => $(s).addEventListener("input", renderCases));
+  const pairs = [["지지","조건부"],["거절","조건부"],["지지","거절"]];
+  $("#errsum").innerHTML = `<h3>오류 유형 (정답 → 예측 혼동 쌍, 양방향 합)</h3><table style="width:auto"><tr><th>조건</th>${pairs.map(p => `<th class="num">${p[0]}↔${p[1]}</th>`).join("")}<th class="num">해석 실패</th><th class="num">응답 없음</th><th class="num">틀린 합</th></tr>
+    ${M.map(c => { const m = D.metrics[c].confusion, ix = s => S.indexOf(s); const calls = D.calls[c] ? Object.values(D.calls[c]) : null;
+      return `<tr><td>${c}</td>${pairs.map(([a, b]) => `<td class="num">${m[ix(a)][ix(b)] + m[ix(b)][ix(a)]}</td>`).join("")}<td class="num">${calls ? calls.filter(r => r.fallback).length : "해당 없음"}</td><td class="num">${calls ? calls.filter(r => r.raw == null).length : "해당 없음"}</td><td class="num">${D.metrics[c].n - m.reduce((a, r, i) => a + r[i], 0)}</td></tr>`; }).join("")}</table>`;
+  renderCases();
+}
+function filteredCases() {
+  const M = D.conds.main, t = $("#t5q").value.trim(), p = $("#t5p").value, g = $("#t5g").value, c = $("#t5c").value, h = $("#t5h").value, x = $("#t5x").value, u = $("#t5u").checked;
+  return D.queries.filter(q => {
+    if (t && !(q.id.includes(t) || q.topic.includes(t) || q.kind.includes(t))) return false;
+    if (p && q.person !== p) return false; if (g && q.gold !== g) return false; if (u && !q.unseen) return false;
+    const hc = hit(c, q.id); if (h === "y" && !hc) return false; if (h === "n" && hc) return false;
+    const hs = M.map(k => hit(k, q.id)), nwrong = hs.filter(v => v === false).length;
+    if (x === "alln" && nwrong !== M.length) return false; if (x === "ally" && nwrong !== 0) return false;
+    if (x === "onen" && nwrong !== 1) return false; if (x === "oney" && !(hc && nwrong === M.length - 1)) return false;
+    return true; });
+}
+function renderCases() {
+  const M = D.conds.main, L = filteredCases();
+  CSVS.cases = () => [["질의","사람","대상","종류","분야","처음 보는 대상","정답"].concat(M)].concat(L.map(q => [q.id, q.person, q.topic, q.kind, q.domain, q.unseen ? "예" : "", q.gold].concat(M.map(c => (pred(c, q.id) || {}).pred || ""))));
+  const show = L.slice(0, 400);
+  $("#t5box").innerHTML = `<div class="muted">${L.length}건${L.length > 400 ? " (앞 400건 표시, CSV는 전체)" : ""} · 칸을 누르면 LLM 조건은 탭 3, O1·O2-HB는 탭 4로 이동 · ⚠ = 해석 실패로 '조건부'</div>
+  <table><tr><th>질의</th><th>사람</th><th>대상 (종류 · 분야)</th><th>처음</th><th>정답</th>${M.map(c => `<th>${c}</th>`).join("")}<th class="num">맞힌 조건 수</th></tr>
+  ${show.map(q => `<tr><td>${q.id}</td><td>${q.person}</td><td>${esc(q.topic)} <span class="muted">(${esc(q.kind)} · ${esc(q.domain)})</span></td><td>${q.unseen ? "✓" : ""}</td><td><b>${q.gold}</b></td>${M.map(c => cellPred(c, q.id)).join("")}<td class="num">${M.filter(c => hit(c, q.id)).length}/${M.length}</td></tr>`).join("")}</table>`;
+}
+
+// ---------- 탭 6. 진단·상태 ----------
+function tab6() {
+  const G = D.diag, m = D.meta, cs = G.cache_stats;
+  const llmOk = Object.values(cs).every(x => (x["캐시 확인"] || 0) > 0 && !x["캐시 없음"]);
+  const reOk = G.recompute.done && Object.keys(G.recompute.U_match || {}).every(k => k.endsWith("일치"));
+  const status = [
+    ["1. 결과 검증", "연결됨", "예측 파일 → metrics.py 재계산, 실행 표·요청서 표와 대조"],
+    ["2. 데이터 흐름", "부분", "파일·건수·필드·수정 시각은 연결. 단계별 실행 로그 시각은 없음 (파일 수정 시각으로 대신). 가명 처리 단계는 persons.json 만 확인 가능"],
+    ["3. LLM 조건", llmOk ? "연결됨" : "부분", `프롬프트 완성본·원시 응답·모델·토큰·시각을 LLM 캐시에서 확인 (${Object.entries(cs).map(([c, x]) => `${c} ${x["캐시 확인"] || 0}/${(x["캐시 확인"] || 0) + (x["캐시 없음"] || 0)}`).join(", ")}). B1 검색 순위·유사도는 재계산 (캐시 프롬프트 안에 있는지 대조)`],
+    ["4. O2-HB 추적", reOk ? "부분 (재계산 일치)" : "부분", `U·c·pi 상위 3·trace 상위 5는 저장값. Stage 2 의견 목록·Stage 3 전체 범주는 저장되지 않아 재계산 — U 대조: ${esc(JSON.stringify(G.recompute.U_match || {}))}`],
+    ["5. 사례 비교", "연결됨", "질의 × 조건 예측, 혼동 쌍, 해석 실패 표시"]];
+  const diag = [
+    ["결과표를 만든 run·스크립트", `<code>${esc(m.run_dir)}</code> · eval_t6.py (계산형) + baselines_t6.py (LLM) · 평가 ${esc(m.eval_mtime)} · 코드 ${esc(m.git_head)} (${esc(m.git_branch)})${m.code_dirty.length ? ` <span class="bad">+ 커밋 안 된 수정 ${m.code_dirty.length}</span>` : ""}`, "file"],
+    ["질의·정답", `eval_t6_rows.csv · ${D.queries.length}개 · 지지/조건부/거절 ${D.gold_dist.join("/")} · Holdout 추출(extract_holdout.jsonl)의 LLM 입장 — 사람 확인 양식(2_Holdout_정답_확인.xlsx) 반영 전`, "file"],
+    ["조건별 예측 파일", Object.entries(D.metrics).map(([c, x]) => `${c} ${x.n}`).join(" · ") + ` — 필드: pred, confidence, (계산형) U, c, borrowed, pi, trace, evidence / (LLM) reason, tokens_in` + (Object.keys(G.raw_in_pred_file).length ? ` + raw, parse_ok, rag, system (${Object.keys(G.raw_in_pred_file).join(", ")})` : ""), "file"],
+    ["LLM 입력·프롬프트·원시 응답", `예측 파일에는 reason 만 있던 것이, scripts/llm.py 캐시(experiments/.cache/&lt;해시&gt;.json)에 요청 본문 전체·원시 응답·모델·토큰·시각이 남아 있음. 같은 본문을 다시 만들어 해시로 찾음`, "cache"],
+    ["B1 검색 결과", "예전 실행은 검색 ID·점수를 저장하지 않음 → 같은 e5 함수로 재계산하고, 캐시 프롬프트에 그 발췌가 실제로 들어 있는지 대조. 새 실행(B1-RAG+분포)부터는 rag [utt_id, 유사도] 저장", "re"],
+    ["B2 정의", "B1 과 같은 지시, [인물] 칸에 검색 없이 본인 Train 비협찬 발화 전체를 날짜순으로 (baselines_t6.py person_block)", "infer"],
+    ["O1·O2-HB 계산 흔적", "저장: U, c, borrowed, pi(상위 3), trace(상위 5: 범주·π·m·β̂·n·사전값), evidence(본인 상자 3) · sim_t6.csv · hb_taste.csv. 저장 안 됨: Stage 2 의견 목록 → 재계산", "file"],
+    ["파싱·분류 규칙", `${esc(D.meta.templates.fallback)}. 해석 실패 건수: ${Object.entries(cs).map(([c, x]) => `${c} ${x["해석 실패"] || 0}`).join(", ")} (캐시 원시 응답을 같은 parse_json 으로 다시 해석)`, "cache"],
+    ["지표·95% 구간", esc(G.metric_note), "infer"]];
+  const flows = [
+    "MAJ: graph.json 상자 → 사람별 Train 최다 찬반(majority) → 모든 질의에 그 값 → predictions_t6.jsonl → metrics.summarize",
+    "B0-인구: persons.json 가명 + demo.json 소개 → SYSTEM/USER 템플릿 → deepseek-chat (temp 0, JSON) → parse_json → stance (실패 시 조건부) → predictions_t6_baselines.jsonl",
+    "B1-RAG: utterances.jsonl Train 비협찬 → e5 검색 (질의 '대상 (종류)', 상위 k=8) → 템플릿 → LLM → JSON 해석 → predictions_t6_baselines.jsonl",
+    "B1-RAG+분포: B1 + graph.json 의 본인 Train 입장 분포 한 줄 (k·분포 유무는 개발 구간에서 고름) → 같은 흐름",
+    "B2-원문: Train 비협찬 발화 전체 → 템플릿 → LLM → JSON 해석 → predictions_t6_baselines.jsonl",
+    "G3-실명: real_names.json 실명만 → 템플릿 → LLM → JSON 해석 → predictions_t6_baselines.jsonl",
+    "O1: 질의 → Stage 0 대상 계층 → Stage 2 본인 의견만 투표 (π, m) → 본인 평균 β → U = Σπ·m·β → θ(개발 구간) → predictions_t6.jsonl",
+    "O2-HB: 질의 → Stage 0 → Stage 1 Sim(S_A, S_V) → Stage 2 본인+남의 의견 투표 (가까운 의견 우선) → Stage 3 HB β̂ (PyMC) → U → θ(개발 구간) → predictions_t6.jsonl"];
+  const logs = ["완성 프롬프트 (지금은 LLM 캐시에만 있음 — 캐시를 지우면 사라짐): 예측 파일에 system 저장 (새 호출부터 적용, 실명 조건 제외)",
+    "원시 응답·해석 성공 여부 (parse_ok)·모델·출력 토큰: 새 호출부터 예측 파일에 저장", "B1 검색 결과 [utt_id, 유사도, 순위]: 새 호출부터 rag 칸에 저장",
+    "O2-HB Stage 2 의견 목록 (상자 ID·관련도·Sim·무게)과 Stage 3 전체 범주: 예측 파일 trace 에 전부 저장 (지금은 상위 5)", "실행마다 run_info.json: 코드 커밋·커밋 안 된 수정·명령줄·시작/끝 시각",
+    "사람 확인 정답 반영 여부와 그 양식 파일 해시"];
+  $("#t6").innerHTML = `<h2>Phase 1 진단 (파일을 열어 확인한 결과)</h2>
+  <table><tr><th>확인 항목</th><th>결과</th><th>출처</th></tr>${diag.map(([a, b, k]) => `<tr><td>${a}</td><td>${b}</td><td>${tag(k)}</td></tr>`).join("")}</table>
+  <h2>조건마다 한 줄 데이터 흐름</h2><ul>${flows.map(f => `<li>${esc(f)}</li>`).join("")}</ul>
+  <h2>메뉴별 상태</h2><table><tr><th>메뉴</th><th>상태</th><th>내용</th></tr>${status.map(([a, b, c]) => `<tr><td>${a}</td><td class="${b.startsWith("연결") ? "ok" : "warn"}">${b}</td><td>${c}</td></tr>`).join("")}</table>
+  <h2>LLM 캐시 대조</h2><table style="width:auto"><tr><th>조건</th><th class="num">캐시 확인</th><th class="num">캐시 없음</th><th class="num">해석 실패</th><th class="num">예측 = 응답 해석</th></tr>${Object.entries(cs).map(([c, x]) => `<tr><td>${c}</td><td class="num">${x["캐시 확인"] || 0}</td><td class="num">${x["캐시 없음"] || 0}</td><td class="num">${x["해석 실패"] || 0}</td><td class="num">${x["예측=응답"] || 0}</td></tr>`).join("")}</table>
+  <h2>앞으로 실행할 때 저장하면 좋은 로그</h2><ul>${logs.map(l => `<li>${esc(l)}</li>`).join("")}</ul>
+  <h2>파일 목록</h2><table><tr><th>파일</th><th class="num">줄</th><th class="num">크기</th><th>수정 시각</th></tr>${G.files.map(f => `<tr><td><code>${esc(f.path)}</code></td><td class="num">${f.lines ?? "–"}</td><td class="num">${f.bytes ? (f.bytes / 1024).toFixed(0) + " KB" : "없음"}</td><td>${esc(f.mtime || "")}</td></tr>`).join("")}</table>
+  <h2>실행 버전</h2><div class="kv"><div>코드 커밋</div><div>${esc(m.git_head)} · ${esc(m.git_head_date)} · ${esc(m.git_head_subject)}</div>
+  <div>커밋 안 된 코드 수정</div><div>${m.code_dirty.length ? esc(m.code_dirty.join(", ")) : "없음"}</div>
+  <div>experiments/fittwin 최근 커밋</div><div>${m.git_log_fittwin.map(esc).join("<br>")}</div>
+  <div>평가 파일 머리말</div><div><pre class="code">${esc(m.eval_header.join("\n"))}</pre></div>
+  <div>파라미터 (개발 구간)</div><div><pre class="code">${esc(JSON.stringify(m.params_tuned, null, 1))}</pre></div></div>
+  <h2>다시 만드는 방법</h2><pre class="code">.venv-st/bin/python experiments/fittwin/explorer/build_explorer.py --run ${esc(m.run)} --data ${esc(m.data_dir)} --demo ${esc(m.data_dir)}/demo.json --old-run mid_yt
+open ${esc(m.run_dir)}/explorer/index.html</pre>`;
+}
+
+header(); tab1(); tab2(); tab3(); tab4(); tab5(); tab6();
+show((location.hash || "#t1").slice(1));
+</script>
+</body>
+</html>

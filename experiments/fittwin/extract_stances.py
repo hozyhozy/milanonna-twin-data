@@ -15,7 +15,7 @@ python3 experiments/fittwin/extract_stances.py --run mid --data data/influencers
   - 원문 복사 제약: 트리거·의견어·C·V 구절은 원문에 그대로 있어야 한다. 없으면 가장 가까운 원문 조각으로 고치고,
     그래도 안 맞으면 grounded=false (공리 N13).
 
-출력: runs/fittwin/<run>/extract.jsonl, tags.json  (--split Holdout 이면 extract_holdout.jsonl)
+출력: runs/fittwin/<run>/extract.jsonl, tags.json  (--split Dev 면 extract_dev.jsonl, Holdout 이면 extract_holdout.jsonl)
 """
 import argparse, os, json
 from ftcommon import (data_dir, load_corpus, split_for, run_dir, read_jsonl, write_json, read_json, get_llm, is_mock,
@@ -180,8 +180,8 @@ def main():
     ap.add_argument("--run", default="mock")
     ap.add_argument("--data", default="", help="자료 폴더 (없으면 run 안의 모의 자료 → data/influencers)")
     ap.add_argument("--limit", type=int, default=0, help="앞에서 N발화만 (0=전체)")
-    ap.add_argument("--split", default="Train", choices=["Train", "Holdout"],
-                    help="Train = 관계도용 (기본) / Holdout = T6 평가 정답 입장용 (extract_holdout.jsonl)")
+    ap.add_argument("--split", default="Train", choices=["Train", "Dev", "Holdout"],
+                    help="Train = 관계도용 (기본) / Dev = T6 파라미터 조정용 (extract_dev.jsonl) / Holdout = T6 평가 정답 입장용 (extract_holdout.jsonl)")
     ap.add_argument("--persons", default="", help="이 사람들만 (쉼표, 예: P01,P02). 비우면 전체")
     a = ap.parse_args()
     d = run_dir(a.run)
@@ -204,10 +204,10 @@ def main():
         keep = keep[:a.limit]
 
     train = a.split == "Train"
-    out_p = os.path.join(d, "extract.jsonl" if train else "extract_holdout.jsonl")
+    out_p = os.path.join(d, {"Train": "extract.jsonl", "Dev": "extract_dev.jsonl", "Holdout": "extract_holdout.jsonl"}[a.split])
     done = {r["utt_id"]: r for r in read_jsonl(out_p)}              # 이어서 실행
     tb = TagBook()                                                  # 꼬리표 목록: 읽어 나가며 자람 (사람 구분 없이 공유)
-    if not train and os.path.exists(os.path.join(d, "tags.json")):  # Holdout: Train 꼬리표 목록에서 시작 (같은 말을 쓰게)
+    if not train and os.path.exists(os.path.join(d, "tags.json")):  # Dev·Holdout: Train 꼬리표 목록에서 시작 (같은 말을 쓰게)
         tb.tags = {k: dict(v) for k, v in read_json(os.path.join(d, "tags.json")).items()}
     for r in done.values():
         grow_asqp(tb, r["ext"])                                     # 이미 뽑은 꼬리표 복원
@@ -223,7 +223,7 @@ def main():
             f.write(json.dumps(rec, ensure_ascii=False) + "\n"); f.flush()
             if not is_mock() and (i + 1) % 10 == 0:
                 print(f"[{i + 1}/{len(keep)}] {u['utt_id']}")
-    if train:                                                       # Holdout 꼬리표는 Train 목록에 섞지 않음
+    if train:                                                       # Dev·Holdout 꼬리표는 Train 목록에 섞지 않음
         write_json(os.path.join(d, "tags.json"), tb.dump())
     n = len(read_jsonl(out_p))
     print(f"추출 완료({a.split}): {n}발화 (제외 — 협찬 {skipped['협찬']}, 구간 밖 {skipped['구간 밖']}) → {out_p}")
