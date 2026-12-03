@@ -38,3 +38,6 @@ experiments/.backup/
 # 실명이 들어 있는 결과 파일
 experiments/results/A1_retest_ceiling.json
 experiments/results/perf_report.json
+
+# FitTwin 수집 자료: 실명·자막 전문·댓글 (로컬 전용)
+data/influencers_raw/

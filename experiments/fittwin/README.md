@@ -18,6 +18,7 @@
 | T6 | `infer_t6.py` · `eval_t6.py` | Stage 0 대상 계층 → Layer 1 같은 대상 짝의 속성 일치 + 가치 언급 분포(찬반 무관) → Layer 2 대상 계층 관련도로 속성 투표(숫자만) → Layer 3 **계층 베이즈(HB) 취향 점수**(`hb_taste.py`, PyMC: 사람 간 퍼짐을 데이터에서 추정, Sim 안 씀) + 다속성 합산. 본인 평가 e = **의견 감성 × 방향** |
 | 사람 라벨링 | `forms.py` (+ `codebook.py`) | 양식 1–4 만들기와 채점 |
 | 한 번에 | `run_mid.py` | 위 순서대로 |
+| 프롬프트 기준선 | `baselines_t6.py` | eval_t6 와 같은 질의·정답으로 B1-RAG(가명+본인 발췌 k개) · B2-원문(가명+Train 원문 전체) · B0-인구(가명+인구통계 소개) · G3-실명(실명만). 결과 baselines_t6.md (O2-HB 와 짝지은 부트스트랩) |
 
 비교 조건: MAJ(본인 최다 찬반) · O1(본인 것만) · **O2-HB(제안)** · O2-simprior(12/03 이전 Layer 3: 사전값 = Sim 가중 닮은 사람 평균, κ 고정) · O2-HB-Vsigned(가치 분포를 찬반 × 효과 부호로, 12/03 이전 방식) · O2-HB-Vonly(유사도를 가치로만) · O2-HB-Aonly(유사도를 속성 일치로만, V 기여 확인) · O2-HB-flat(범주 대신 임베딩 군집) · O2-pol(남의 찬반을 그대로, 대조군) · O2-HB-class(`--with-class`, 2명 승격 클래스).
 파일럿의 O2(남의 상자 문장을 프롬프트에 넣음)는 `experiments/ontology` 결과를 그대로 인용합니다.
@@ -74,6 +75,27 @@ T6 파라미터는 `ftcommon.T6_PARAMS`(미리 정한 값). 인터뷰 자료에�
 | `brands.jsonl` | `brand_id, name, category, text(브랜드 소개 문구)` |
 | `mentions.jsonl` | 평가 2 정답: `mention_id, person, brand_id, date, sponsored(false), polarity(지지/조건부/거절), phrase` |
 | `real_names.json` | **로컬 전용(.gitignore)**. G3 기준선용 `{"P01": "실명"}` |
+
+## 자료 수집 (영상 URL 엑셀 → `data/influencers/`)
+
+수집 항목 기준은 `데이터수집_항목정리_1201.md`입니다. 결과에는 실명·자막 전문·댓글이 들어 있어 `data/influencers_raw/`, `data/influencers/`는 `.gitignore`입니다.
+
+```bash
+# 1) 유튜브에서 받기: 엑셀의 분할 시트(평가1_Train·평가2_홀드아웃·평가3_협찬·Train기간_협찬·확인필요)를 읽어 영상마다
+#    설명란·조회수·좋아요·댓글 수·구독자 수·한국어 자막(수동 우선, 한글이 30% 미만이면 다음 후보), 평가3_협찬은 댓글(작성자 제외)
+.venv-st/bin/python experiments/fittwin/collect_youtube.py --xlsx <엑셀> --limit 2          # 시험: 시트마다 2편
+.venv-st/bin/python experiments/fittwin/collect_youtube.py --xlsx <엑셀> --persons P01,P02  # 사람별로 나눠 받기
+# 끊겨도 같은 명령을 다시 실행하면 이어서 받음. 유튜브가 막으면(429·봇 확인) 20·40·60분 쉬며 재시도하고, 그래도 안 되면 멈춤
+
+# 2) FitTwin 입력 만들기: persons.json(임시 가명) · real_names.json · utterances.jsonl(Train 기간 영상만)
+#    + data/influencers_raw/video_meta.csv(평가 3용 표) · transcripts/(라벨링용 읽기 자막)
+.venv-st/bin/python experiments/fittwin/build_corpus.py --xlsx <엑셀>
+```
+
+- 날짜는 공개 시각을 한국 시간으로 바꾼 값입니다. 엑셀 '업로드일'은 하루 이른 경우가 있어, 분할 경계를 넘는 영상은 `build_corpus.py`가 알려 줍니다.
+- 협찬 1차 기준은 엑셀의 '유료광고 표시(YouTube)'입니다(yt-dlp는 이 값을 주지 않음). 설명란·제목 키워드는 `sponsor_check`에 따로 기록합니다.
+- 평가2·평가3(2025~) 영상의 자막은 `utterances.jsonl`에 넣지 않습니다(MR7). 라벨링은 `transcripts/`의 md를 봅니다.
+- 브랜드 웹사이트 문구(`brands.jsonl`)와 평가 2 정답(`mentions.jsonl`)은 라벨링 뒤에 만듭니다.
 
 ## 실행
 
