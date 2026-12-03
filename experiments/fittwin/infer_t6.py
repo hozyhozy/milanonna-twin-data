@@ -15,14 +15,17 @@ Layer 2  속성 인식 투표 (대상 계층 관련도: 같은 대상 1.0 · 같
 Layer 3  본인 판단 (다속성 태도 모형: U = Σ π(f)·m(f)·β̂(P,f))
            본인 평가 e = 그 의견의 감성 × 방향 (그 속성의 + 쪽을 얼마나 좋게 보나; 확장 ASQP, 12/03)
            — 전체 찬반이 아니라 속성마다의 감성을 쓰므로 "디자인은 좋은데 한철이라 반대"도 섞이지 않는다
-           β̂(P,f) = (n·본인 평균 + κ·사전값) / (n + κ)
-           사전값: O1 은 0 (본인 것만), O2-HB 는 같은 도메인 닮은 사람들의 평균 (Sim × 상자 수 가중)
-           c = Σ π(f)·n/(n+κ) 본인 근거 비중 → 확신 (답 / 단서 / 보류)
+           β̂(P,f) = 계층 베이즈(HB) 사후 평균 (hb_taste.py): β[p,f] ~ N(μ_f, σ_f), e ~ N(β, σ_e)
+             사람마다 취향이 얼마나 갈리는지(σ_f)를 데이터에서 추정 → 비슷하면 많이, 제각각이면 적게 전체 평균 쪽으로 당김
+             Sim 은 쓰지 않는다 (Sim 은 Layer 2 인식 투표에만)
+           c = Σ π(f)·n/(n+κ_f) 본인 근거 비중, κ_f = σ_e²/σ_f² → 확신 (답 / 단서 / 보류)
+           O1 은 본인 것만: β̂ = n·본인 평균/(n+κ), κ 고정 (전체 평균 대신 0 쪽으로)
 
 조건
   MAJ          본인 Train 최다 찬반 (바닥선)
   O1           본인 온톨로지만: 본인 상자로만 투표, 사전값 0
-  O2-HB        제안: 모두의 상자로 투표(Sim 가중), 근거 적은 속성만 닮은 사람 쪽으로 보정
+  O2-HB        제안: 모두의 상자로 투표(Sim 가중) + Layer 3 HB (취향 퍼짐을 데이터에서 추정)
+  O2-simprior  12/03 이전 Layer 3: 사전값 = Sim 가중 닮은 사람 평균, κ 고정 (HB 와 비교용)
   O2-HB-Vonly  Sim 을 가치(S_V)로만
   O2-HB-Aonly  Sim 을 속성 일치(S_A)로만 — V 의 기여 확인용
   O2-HB-flat   속성 범주 대신 꼬리표 임베딩 군집 (계층·방향·공리 없음 — 방향 없이 감성만 쓰는 ASQP 그대로에 해당)
@@ -34,7 +37,7 @@ import numpy as np
 from ftcommon import sym_sim, STANCE_SCORE, POL2STANCE
 from profiles import by_person, value_profile, cosine
 
-CONDS = ["MAJ", "O1", "O2-HB", "O2-HB-Vonly", "O2-HB-Aonly", "O2-HB-flat", "O2-HB-class", "O2-pol"]
+CONDS = ["MAJ", "O1", "O2-HB", "O2-simprior", "O2-HB-Vonly", "O2-HB-Aonly", "O2-HB-flat", "O2-HB-class", "O2-pol"]
 
 
 class TextSim:
@@ -77,8 +80,10 @@ def flat_clusters(tags, tau):
 class Twin:
     """Train 상자들과 파라미터로 사람 × 대상 입장을 계산한다. mode: cat(속성 범주) / class / flat."""
 
-    def __init__(self, boxes, params, tsim, mode="cat", sim_mode="AV", flat=None):
+    def __init__(self, boxes, params, tsim, mode="cat", sim_mode="AV", flat=None, hb_opts=None):
         self.P, self.ts, self.mode, self.sim_mode = params, tsim, mode, sim_mode   # sim_mode: AV / V / A
+        self.hb_opts = hb_opts or {}                                                 # HB 표집 설정 (draws·tune·chains·seed)
+        self._hb = None                                                              # HB 적합 결과 (처음 쓸 때 한 번)
         self.boxes = [b for b in boxes if b["score"] is not None]                    # 찬반이 있는 상자만
         self.flat = flat or {}
         self.items = []                                                              # (상자, 속성 ID, 방향, 감성) — 의견 하나씩
@@ -173,12 +178,25 @@ class Twin:
         return pi, m, 1 - own / tot, lst
 
     # ---------- Layer 3 ----------
-    def beta(self, p, f, dom, hb):
-        """→ (β̂ 또는 None, 본인 상자 수 n, 사전값)."""
+    def hb(self):
+        """Layer 3 HB 적합 (사람 × 속성 취향). 같은 자료면 hb_taste 가 캐시해서 조건마다 다시 돌리지 않는다."""
+        if self._hb is None:
+            from hb_taste import fit_taste
+            ev = {p: {f: list(v) for f, v in d.items()} for p, d in self.ev.items()}
+            self._hb = fit_taste(ev, **self.hb_opts)
+        return self._hb
+
+    def beta(self, p, f, dom, how):
+        """→ (β̂ 또는 None, 본인 의견 수 n, 사전값, κ). how: own (O1) / hb (제안) / simprior (12/03 이전)."""
         e = self.ev[p].get(f, [])
         n, k = len(e), self.P["kappa"]
+        if how == "hb":                                                              # 계층 베이즈 사후 평균
+            r = self.hb()
+            if f not in r["mu"]:                                                     # 아무도 의견이 없는 속성
+                return None, n, 0.0, k
+            return r["beta"][(p, f)] if (p, f) in r["beta"] else r["mu"][f], n, r["mu"][f], r["kappa"][f]
         prior, has_prior = 0.0, False
-        if hb:                                                                       # 닮은 사람들의 평균 (Sim × n 가중)
+        if how == "simprior":                                                        # 닮은 사람들의 평균 (Sim × n 가중)
             num = den = 0.0
             for q in self.bp:
                 if q == p or not self.ev[q].get(f):
@@ -189,9 +207,9 @@ class Twin:
             if den > 0:
                 prior, has_prior = num / den, True
         if n == 0 and not has_prior:
-            return None, 0, prior
+            return None, 0, prior, k
         mean = float(np.mean(e)) if n else 0.0
-        return (n * mean + k * prior) / (n + k), n, prior
+        return (n * mean + k * prior) / (n + k), n, prior, k
 
     def decide(self, U, c):
         th = self.P["theta"]
@@ -201,7 +219,8 @@ class Twin:
 
     def predict(self, p, topic, kind, dom, cond):
         """질의 하나 → 예측 사전 (trace 포함)."""
-        borrow, hb = cond != "O1", cond != "O1"
+        borrow = cond != "O1"                                                         # O1 만 본인 상자로만 투표
+        how = "own" if cond == "O1" else "simprior" if cond == "O2-simprior" else "hb"
         pi, m, borrowed, lst = self.votes(p, topic, kind, dom, borrow)
         if cond == "O2-pol":                                                         # 대조군: 남의 찬반까지 그대로
             seen, tot, num = set(), 0.0, 0.0
@@ -218,8 +237,8 @@ class Twin:
         U = c = 0.0
         trace = []
         for f, w in sorted(pi.items(), key=lambda t: -t[1]):
-            bh, n, prior = self.beta(p, f, dom, hb)
-            c += w * n / (n + self.P["kappa"])                                       # 본인 근거 비중
+            bh, n, prior, kap = self.beta(p, f, dom, how)
+            c += w * n / (n + kap)                                                   # 본인 근거 비중 (HB 면 κ_f = σ_e²/σ_f²)
             if bh is None:
                 continue
             U += w * m[f] * bh                                                       # U = Σ π·m·β̂
