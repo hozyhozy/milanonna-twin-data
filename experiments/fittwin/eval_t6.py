@@ -20,6 +20,8 @@ python3 experiments/fittwin/eval_t6.py --run mid --gold-check labeling/2_Holdout
     (중간 발표 자료에는 개발 구간이 없어 0.5/0.5 를 미리 정함 — 결과가 가중치에 얼마나 흔들리는지 보이기 위함, MR7)
   - Layer 3 HB 적합 점검: R̂ 최대 · 발산 수 · σ_e, 속성별 μ·σ·κ (사람 수가 적으면 사전분포 영향이 큼)
 
+파라미터: run 폴더에 params_t6.json(tune_t6.py, 개발 구간에서 고른 θ)이 있으면 그 θ, 없으면 T6_PARAMS 기본값
+
 출력: eval_t6.md, eval_t6_rows.csv, sens_w_t6.csv (가중치 민감도), predictions_t6.jsonl, sim_t6.csv, hb_taste.csv (사람 × 속성 취향 점수)
 """
 import argparse, os
@@ -39,10 +41,10 @@ def read_gold_check(path):
     return {s(r.get("질의 ID")): (s(r.get("입장이 있나")), s(r.get("정답 찬반"))) for _, r in df.iterrows() if s(r.get("질의 ID"))}
 
 
-def make_queries(d, persons, amap, classes, check=None):
-    """Holdout 추출 → 질의 목록 (graph.build 와 같은 형식, ID 는 HQ-…)."""
-    recs = [r for r in read_jsonl(os.path.join(d, "extract_holdout.jsonl")) if r["person"] in persons]
-    qs = [b for b in build(recs, classes, amap, prefix="HQ") if b["polarity"] in POL2STANCE]
+def make_queries(d, persons, amap, classes, check=None, fname="extract_holdout.jsonl", prefix="HQ"):
+    """Holdout(또는 개발 구간) 추출 → 질의 목록 (graph.build 와 같은 형식, ID 는 HQ-… / 개발 구간 DQ-…)."""
+    recs = [r for r in read_jsonl(os.path.join(d, fname)) if r["person"] in persons]
+    qs = [b for b in build(recs, classes, amap, prefix=prefix) if b["polarity"] in POL2STANCE]
     for b in qs:
         b["gold"] = POL2STANCE[b["polarity"]]                                       # 찬성/조건부/반대 → 지지/조건부/거절
     if check:                                                                       # 사람 확인 반영
@@ -85,6 +87,9 @@ def main():
     hbo = {"draws": a.hb_draws, "tune": a.hb_draws, "chains": a.hb_chains, "seed": 0}   # HB 표집 설정
     d = run_dir(a.run)
     P = dict(T6_PARAMS)
+    tuned = read_json(os.path.join(d, "params_t6.json")) if os.path.exists(os.path.join(d, "params_t6.json")) else None
+    if tuned:                                                                       # tune_t6.py 가 개발 구간에서 고른 θ
+        P["theta"] = tuned["theta"]
     graph = read_json(os.path.join(d, "graph.json"))
     classes, amap = load_maps(d)
     boxes = graph["boxes"]
@@ -119,6 +124,9 @@ def main():
                 r = {"pred": maj.get(q["holder"], "지지"), "confidence": "답", "U": 0, "c": 1, "borrowed": 0, "pi": {}}
             else:
                 r = twins[which[c]].predict(q["holder"], q["topic"], q["kind"], q["domain"], c)
+            if tuned and c in tuned.get("theta_by_cond", {}) and "U" in r:              # 조건마다 개발 구간에서 고른 θ 로 자름
+                th = tuned["theta_by_cond"][c]
+                r = dict(r, pred="지지" if r["U"] >= th else "거절" if r["U"] <= -th else "조건부", theta=th)
             preds[c].append({"cond": c, "mention_id": q["id"], "person": q["holder"], **r})
     o1c = {r["mention_id"]: r["c"] for r in preds.get("O1", [])}
     for q in qs:
@@ -132,7 +140,7 @@ def main():
     L = ["# T6 평가 — 처음 보는 대상의 찬반 예측 (중간 발표판)", "",
          f"- 사람: {', '.join(persons)} · 질의 {len(qs)}개 (처음 보는 대상 {sum(not q['seen'] for q in qs)})",
          f"- 정답: {'사람 확인 반영 (' + os.path.basename(a.gold_check) + ')' if check else 'LLM 정답(확인 전) — 사람 확인 후 다시 계산할 것'}",
-         f"- 코드북: {'v1 확정' if (amap or {}).get('reviewed') else '초안(검토 전)'} · 파라미터: 미리 정한 기본값 (Holdout으로 조정하지 않음)",
+         f"- 코드북: {'v1 확정' if (amap or {}).get('reviewed') else '초안(검토 전)'} · 파라미터: " + ("θ 개발 구간에서 정함 (tune_t6.py, params_t6.json): " + ", ".join(f"{k} {v:g}" for k, v in tuned.get("theta_by_cond", {}).items()) + f", 그 밖의 조건 {P['theta']:g} · 나머지 파라미터는 미리 정한 기본값" if tuned else "미리 정한 기본값") + " (Holdout으로 조정하지 않음)",
          f"- 정답 분포: " + ", ".join(f"{s} {sum(q['gold'] == s for q in qs)}" for s in STANCES), ""]
     res, n = summ(lambda q: True)
     L += ["## 전체", ""] + table(res, conds) + [""]
