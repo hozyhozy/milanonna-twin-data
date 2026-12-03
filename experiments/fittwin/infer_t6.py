@@ -5,12 +5,16 @@
 Stage 0  질의 대상을 대상 계층에 놓기: 대상 → 종류 → 분야(도메인). 이름 비교에만 임베딩(e5)을 쓴다.
 Layer 1  사람 유사도 Sim(P,Q | 도메인)
            짝짓기: 같은 도메인에서 같은 대상·종류를 둘 다 말한 상자끼리 짝
-           S_A = 짝끼리 같은 속성 범주·같은 방향을 봤는가의 평균 (짝이 없으면 속성 언급 분포 코사인, 상한 pair_cap)
-           S_V = Schwartz 가치 분포 코사인 (추론 가치 0.5배)
+           S_A = 짝끼리 같은 속성 범주·같은 방향을 봤는가의 평균 (짝이 없으면 0 — 직접 증거가 없으므로;
+                 관심사의 비슷함은 S_V 가 맡음. 12/03 이전의 '범주 언급 분포 코사인, 상한 0.33' 대체값은 없앰)
+           S_V = Schwartz 가치 언급 분포 코사인 (찬반·효과 무관, 추론 가치 0.5배; 12/03 방식 B)
+                 '같은 가치를 기준으로 물건을 보나' — 그 가치를 좋아하는지는 보지 않는다
            Sim = max(λ, w_A·S_A + w_V·S_V)  — 찬반 일치는 넣지 않는다
-Layer 2  속성 인식 투표 (대상 계층 관련도: 같은 대상 1.0 · 같은 종류 0.5 · 같은 도메인 0.25)
+Layer 2  속성 인식 모으기 (대상 계층 관련도: 같은 대상 1.0 · 같은 종류 0.5 · 같은 도메인 0.25)
+           관련도는 같은 도메인 안에서만: 도메인(맥락)이 다르면 이름이 같아도 0 (12/03)
+           같은 대상·종류 의견이 near_min(3)개 이상이면 같은 도메인의 다른 물건 의견은 빼고 가까운 의견만 씀
            상자 안 속성 의견마다 '속성 범주 + 방향'만 기록 — 감성·찬반·원문 문장은 넘기지 않는다
-           표 무게 = 관련도 × Sim(P, 상자 주인) (본인 상자는 ×1)
+           반영 무게 = 관련도 × Sim(P, 의견 주인) (본인 의견은 ×1)
            → π(f) 속성 비중, m(f) 방향 가중평균 (−1 … +1)
 Layer 3  본인 판단 (다속성 태도 모형: U = Σ π(f)·m(f)·β̂(P,f))
            본인 평가 e = 그 의견의 감성 × 방향 (그 속성의 + 쪽을 얼마나 좋게 보나; 확장 ASQP, 12/03)
@@ -26,6 +30,8 @@ Layer 3  본인 판단 (다속성 태도 모형: U = Σ π(f)·m(f)·β̂(P,f))
   O1           본인 온톨로지만: 본인 상자로만 투표, 사전값 0
   O2-HB        제안: 모두의 상자로 투표(Sim 가중) + Layer 3 HB (취향 퍼짐을 데이터에서 추정)
   O2-simprior  12/03 이전 Layer 3: 사전값 = Sim 가중 닮은 사람 평균, κ 고정 (HB 와 비교용)
+  O2-HB-all   Layer 2 에서 가까운 의견이 충분해도 같은 분야(먼) 의견까지 전부 반영 (12/03 이전)
+  O2-HB-Vsigned S_V 를 찬반 × 효과 부호가 있는 분포로 (12/03 이전 방식 A: 어떤 가치를 편드나)
   O2-HB-Vonly  Sim 을 가치(S_V)로만
   O2-HB-Aonly  Sim 을 속성 일치(S_A)로만 — V 의 기여 확인용
   O2-HB-flat   속성 범주 대신 꼬리표 임베딩 군집 (계층·방향·공리 없음 — 방향 없이 감성만 쓰는 ASQP 그대로에 해당)
@@ -37,7 +43,7 @@ import numpy as np
 from ftcommon import sym_sim, STANCE_SCORE, POL2STANCE
 from profiles import by_person, value_profile, cosine
 
-CONDS = ["MAJ", "O1", "O2-HB", "O2-simprior", "O2-HB-Vonly", "O2-HB-Aonly", "O2-HB-flat", "O2-HB-class", "O2-pol"]
+CONDS = ["MAJ", "O1", "O2-HB", "O2-simprior", "O2-HB-all", "O2-HB-Vsigned", "O2-HB-Vonly", "O2-HB-Aonly", "O2-HB-flat", "O2-HB-class", "O2-pol"]
 
 
 class TextSim:
@@ -80,7 +86,9 @@ def flat_clusters(tags, tau):
 class Twin:
     """Train 상자들과 파라미터로 사람 × 대상 입장을 계산한다. mode: cat(속성 범주) / class / flat."""
 
-    def __init__(self, boxes, params, tsim, mode="cat", sim_mode="AV", flat=None, hb_opts=None):
+    def __init__(self, boxes, params, tsim, mode="cat", sim_mode="AV", flat=None, hb_opts=None, v_signed=False,
+                 backoff=True):
+        self.backoff = backoff                                                       # Layer 2: 가까운 의견이 충분하면 먼 의견 빼기
         self.P, self.ts, self.mode, self.sim_mode = params, tsim, mode, sim_mode   # sim_mode: AV / V / A
         self.hb_opts = hb_opts or {}                                                 # HB 표집 설정 (draws·tune·chains·seed)
         self._hb = None                                                              # HB 적합 결과 (처음 쓸 때 한 번)
@@ -96,7 +104,8 @@ class Twin:
         for it in self.items:
             self.ip[it[0]["holder"]].append(it)
         self.bp = by_person(self.boxes)                                              # 사람 → 상자
-        self.vp = {p: value_profile(bs, params["infer_v_weight"]) for p, bs in self.bp.items()}   # 가치 분포
+        self.vp = {p: value_profile(bs, params["infer_v_weight"], signed=v_signed)        # 가치 분포 (기본: 언급만, 찬반 무관)
+                   for p, bs in self.bp.items()}
         self.ev = defaultdict(lambda: defaultdict(list))                             # 사람 → 속성 → 본인 평가 e 목록
         for b, f, d, sen in self.items:
             self.ev[b["holder"]][f].append(sen * d)                                  # e = 의견 감성 × 방향
@@ -112,12 +121,17 @@ class Twin:
 
     # ---------- Stage 0 / Layer 2 관련도: 대상 계층 ----------
     def rel(self, topic, kind, domain, b):
+        """질문 대상과 의견 상자의 관련도. 분야(도메인)는 그 물건을 쓰는 맥락이라, 분야가 다르면
+        이름이 같아도 다른 대상으로 본다 (12/03: 리빙의 의자는 디자인, 여행의 의자는 휴대성이 중요할 수 있음).
+        라벨 실수는 추출 단계(양식 4)에서 잡는다."""
         R = self.P["rel"]
+        if domain != b["domain"]:                                                    # 다른 분야(맥락) → 무관
+            return 0.0
         if self.ts(topic, b["topic"]) >= self.P["tau_topic"]:
-            return R["topic"]                                                        # 같은 대상
+            return R["topic"]                                                        # 같은 분야 안 같은 대상
         if self.ts(kind, b["kind"]) >= self.P["tau_kind"]:
-            return R["kind"]                                                         # 같은 종류
-        return R["domain"] if domain == b["domain"] else 0.0                         # 같은 도메인 / 무관
+            return R["kind"]                                                         # 같은 분야 안 같은 종류
+        return R["domain"]                                                           # 같은 분야의 다른 물건
 
     # ---------- Layer 1 ----------
     def parts(self, p, q, dom):
@@ -132,14 +146,7 @@ class Twin:
             same = [b for b in near if b[1] == a[1]]                                 # 같은 속성을 본 Q 의견
             if same:                                                                 # 같은 속성·같은 방향이면 일치
                 agree.append(1.0 if any(b[2] == a[2] for b in same) else 0.0)
-        if agree:
-            s_a = float(np.mean(agree))
-        else:                                                                        # 짝이 없으면 분포 코사인 (상한)
-            ca = Counter(it[1] for it in (ip_ or self.ip.get(p, [])))
-            cb = Counter(it[1] for it in (iq_ or self.ip.get(q, [])))
-            keys = sorted(set(ca) | set(cb))
-            s_a = min(cosine(np.array([ca[k] for k in keys], float), np.array([cb[k] for k in keys], float)) if keys else 0.0,
-                      self.P["pair_cap"])
+        s_a = float(np.mean(agree)) if agree else 0.0                                # 짝이 없으면 0 (직접 증거 없음)
         s_v = max(0.0, cosine(self.vp.get(p, np.zeros(10)), self.vp.get(q, np.zeros(10))))
         return s_a, s_v, len(agree)
 
@@ -156,16 +163,23 @@ class Twin:
 
     # ---------- Layer 2 ----------
     def votes(self, p, topic, kind, dom, borrow):
-        """→ π(f), m(f), 빌린 비중, 투표 상자 목록."""
+        """→ π(f), m(f), 빌린 비중, 반영한 의견 목록.
+        관련 의견을 가중 평균한다. backoff 이면 같은 대상·종류(가까운) 의견이 near_min 개 이상일 때
+        같은 분야의 다른 물건(먼) 의견은 빼고 가까운 의견만 쓴다 — 먼 의견이 많아 가까운 의견을 덮는 것을 막음 (12/03)."""
         wsum, dsum, lst = defaultdict(float), defaultdict(float), []
         own = tot = 0.0
-        for b, f, d, _ in self.items:                                                # 의견 하나 = 표 하나 (감성은 안 씀)
-            if not borrow and b["holder"] != p:                                      # O1: 본인 상자만
+        cand = []                                                                    # (의견, 범주, 방향, 관련도)
+        for b, f, d, _ in self.items:                                                # 의견 하나씩 (감성은 안 씀)
+            if not borrow and b["holder"] != p:                                      # O1: 본인 의견만
                 continue
             r = self.rel(topic, kind, dom, b)
-            if r <= 0:
-                continue
-            w = r * (1.0 if b["holder"] == p else self.sim(p, b["holder"], dom))       # 표 무게 = 관련도 × Sim
+            if r > 0:
+                cand.append((b, f, d, r))
+        near = self.P["rel"]["kind"]                                                 # 같은 종류 이상 = 가까운 의견
+        if self.backoff and sum(r >= near for *_, r in cand) >= self.P.get("near_min", 3):
+            cand = [c for c in cand if c[3] >= near]                                 # 가까운 의견이 충분 → 먼 의견 뺌
+        for b, f, d, r in cand:
+            w = r * (1.0 if b["holder"] == p else self.sim(p, b["holder"], dom))       # 반영 무게 = 관련도 × Sim
             wsum[f] += w
             dsum[f] += w * d                                                         # 방향 가중합
             tot += w

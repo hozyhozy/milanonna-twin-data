@@ -1,6 +1,7 @@
 """사람별 요약값 — Layer 1·3과 T7 일치도가 함께 쓰는 계산 (덱 Figure 5).
 
-  value_profile(P)   Schwartz 가치 분포: 상자마다 (찬반 점수 × 가치 효과)를 더함, 추론된 가치는 0.5배
+  value_profile(P)   Schwartz 가치 분포. signed=True: 상자마다 (찬반 점수 × 가치 효과)를 더함 (어떤 가치를 편드나; T7 일치도)
+                     signed=False: 가치 언급만 셈, 찬반·효과 무관 (어떤 가치로 물건을 보나; T6 Layer 1). 추론된 가치는 0.5배
   feature_set(P)     본인이 언급한 공유 A·C 클래스 집합 (S_AC)
   beta_hat(P, a)     특징 a에 대한 본인 점수: 본인 상자의 찬반 평균을 사람 평균 쪽으로 당긴 값 (Layer 3)
 """
@@ -20,13 +21,21 @@ def by_person(boxes):
     return out
 
 
-def value_profile(bs, infer_w=0.5):
-    """가치 분포 벡터 (길이 10). 찬성 × 지킴 → +, 반대 × 지킴 → − (그 가치를 지키는 대상을 싫어함)."""
+def value_profile(bs, infer_w=0.5, signed=True):
+    """가치 분포 벡터 (길이 10).
+    signed=True  (기본, T7): 찬성 × 지킴 → +, 반대 × 지킴 → − (그 가치를 지키는 대상을 싫어함) = 어떤 가치를 편드나
+    signed=False (T6 Layer 1, 12/03): 찬반·효과를 보지 않고 가치 언급만 셈 = 어떤 가치를 기준으로 물건을 보나
+                 (Sim 은 인식을 빌릴 상대를 고르는 데만 쓰므로 취향(찬반)을 넣지 않는다)"""
     v = np.zeros(len(VALUES))
     for b in bs:
-        if not b["V"] or b["score"] is None:
+        if not b["V"] or (signed and b["score"] is None):                  # 부호 없는 셈은 찬반이 없어도 됨
             continue
         w = infer_w if (b.get("V_evidence") or "").startswith("추론") else 1.0   # 추론된 가치는 덜 셈
+        if not signed:                                                     # 가치 언급만: 근거 가중만 더함
+            for x in b["V"]:
+                if x in VALUES:
+                    v[VALUES.index(x)] += w / len(b["V"])                  # 칸이 둘이면 나눠 담음
+            continue
         sign = EFFECT_SIGN.get(b.get("V_effect"), 1.0)                         # 해치는 대상이면 부호 반대
         pol = b["score"] if b["score"] != 0 else 0.5                          # 조건부 지지도 약한 +로 (가치 언급 자체는 관심)
         for x in b["V"]:
