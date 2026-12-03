@@ -15,9 +15,10 @@ python3 experiments/fittwin/eval_t6.py --run mid --gold-check labeling/2_Holdout
   - 조건별 macro-F1 · 정확도 · 커버리지(보류 제외) · 확신별 정확도
   - 사람별 / 처음 보는 대상 / 본인 근거 많음·적음(O1의 c ≥ 0.5) 나눠서
   - 속성 일치: 투표 1위 속성 범주 = 정답 입장의 A 속성 범주 (속성 인식이 맞았나)
-  - O2-HB − O1 의 macro-F1 차이와 95% 부트스트랩 구간 (전체 · 근거 적음)
+  - O2-HB − O1, O2-HB − O2-simprior 의 macro-F1 차이와 95% 부트스트랩 구간 (전체 · 근거 적음)
+  - Layer 3 HB 적합 점검: R̂ 최대 · 발산 수 · σ_e, 속성별 μ·σ·κ (사람 수가 적으면 사전분포 영향이 큼)
 
-출력: eval_t6.md, eval_t6_rows.csv, predictions_t6.jsonl, sim_t6.csv
+출력: eval_t6.md, eval_t6_rows.csv, predictions_t6.jsonl, sim_t6.csv, hb_taste.csv (사람 × 속성 취향 점수)
 """
 import argparse, os
 from collections import defaultdict
@@ -74,7 +75,10 @@ def main():
     ap.add_argument("--persons", default="", help="이 사람들만 (예: P01,P02)")
     ap.add_argument("--gold-check", default="", help="사람이 채운 2_Holdout_정답_확인.xlsx")
     ap.add_argument("--conds", default=",".join(CONDS))
+    ap.add_argument("--hb-draws", type=int, default=1000, help="Layer 3 HB 표본 수 (체인마다)")
+    ap.add_argument("--hb-chains", type=int, default=2)
     a = ap.parse_args()
+    hbo = {"draws": a.hb_draws, "tune": a.hb_draws, "chains": a.hb_chains, "seed": 0}   # HB 표집 설정
     d = run_dir(a.run)
     P = dict(T6_PARAMS)
     graph = read_json(os.path.join(d, "graph.json"))
@@ -89,11 +93,11 @@ def main():
     ts = TextSim([x for b in boxes + qs for x in (b["topic"], b["kind"])])             # Stage 0: 이름 유사도표 한 번에
     flat = flat_clusters([b["A_tag"] for b in boxes if b.get("A_tag")], P["tau_flat"])
     conds = [c for c in a.conds.split(",") if c != "O2-HB-class" or classes]       # 클래스가 없으면 class 조건 생략
-    twins = {"cat": Twin(boxes, P, ts, "cat"), "vonly": Twin(boxes, P, ts, "cat", sim_mode="V"),
-             "aonly": Twin(boxes, P, ts, "cat", sim_mode="A"), "flat": Twin(boxes, P, ts, "flat", flat=flat)}
+    twins = {"cat": Twin(boxes, P, ts, "cat", hb_opts=hbo), "vonly": Twin(boxes, P, ts, "cat", sim_mode="V", hb_opts=hbo),
+             "aonly": Twin(boxes, P, ts, "cat", sim_mode="A", hb_opts=hbo), "flat": Twin(boxes, P, ts, "flat", flat=flat, hb_opts=hbo)}
     if classes:
-        twins["class"] = Twin(boxes, P, ts, "class")
-    which = {"O1": "cat", "O2-HB": "cat", "O2-pol": "cat", "O2-HB-Vonly": "vonly", "O2-HB-Aonly": "aonly",
+        twins["class"] = Twin(boxes, P, ts, "class", hb_opts=hbo)
+    which = {"O1": "cat", "O2-HB": "cat", "O2-simprior": "cat", "O2-pol": "cat", "O2-HB-Vonly": "vonly", "O2-HB-Aonly": "aonly",
              "O2-HB-flat": "flat", "O2-HB-class": "class"}
     maj = majority(boxes)
     own_topics = defaultdict(list)
@@ -139,14 +143,37 @@ def main():
         hit = [pr.get(q["id"]) in gcats[q["id"]] for q in qs if gcats[q["id"]]]
         L.append(f"- {c}: {np.mean(hit):.3f} (A 범주가 있는 질의 {len(hit)}개)" if hit else f"- {c}: 해당 질의 없음")
     L.append("")
-    if "O1" in conds and "O2-HB" in conds:
-        L += ["## O2-HB − O1 (macro-F1, 같은 질의끼리 짝지은 부트스트랩 95% 구간)", ""]
+    for base in ["O1", "O2-simprior"]:                                              # 제안 vs 본인만 / 제안 vs 이전 Layer 3
+        if base not in conds or "O2-HB" not in conds:
+            continue
+        L += [f"## O2-HB − {base} (macro-F1, 같은 질의끼리 짝지은 부트스트랩 95% 구간)", ""]
         for title, f in [("전체", lambda q: True), ("본인 근거 적음", lambda q: q["own_ev"] == "적음")]:
             ids = {q["id"] for q in qs if f(q)}
             bt = paired_bootstrap([r for r in preds["O2-HB"] if r["mention_id"] in ids],
-                                  [r for r in preds["O1"] if r["mention_id"] in ids], gold)
+                                  [r for r in preds[base] if r["mention_id"] in ids], gold)
             L.append(f"- {title}: " + (f"{bt[0]:+.3f} [{bt[1]:+.3f}, {bt[2]:+.3f}]" if bt else "질의 없음"))
         L.append("")
+    hrows = []
+    if any(c in conds for c in ["O2-HB", "O2-HB-Vonly", "O2-HB-Aonly"]):          # Layer 3 HB 적합 점검
+        from assign import load_book
+        hb = twins["cat"].hb()
+        cname_ = {c["id"]: c["name"] for cats in load_book(d)[0]["domains"].values() for c in cats}
+        ok = hb["rhat_max"] < 1.01 and hb["divergences"] == 0
+        L += ["## Layer 3 HB 적합 (사람 × 속성 취향)", "",
+              f"- 사람 {len(hb['persons'])}명 · 속성 {len(hb['feats'])}개 · 의견 {hb['n_obs']}개 · "
+              f"R̂ 최대 {hb['rhat_max']:.3f} · 발산 {hb['divergences']} → {'수렴' if ok else '수렴 의심 — --hb-draws 를 늘려 다시'}",
+              f"- σ_e (같은 사람 안의 흔들림) {hb['sig_e']:.2f}" + (" · 사람이 적어 σ_d 는 사전분포 영향이 큼" if len(hb["persons"]) < 5 else ""),
+              "- κ = σ_e²/σ_d²: 작을수록 사람마다 취향이 갈려 본인 근거를 믿음, 클수록 전체 평균 쪽으로 당김", "",
+              "| 속성 | 의견 수 | μ (전체 평균) | σ_d (사람 간 퍼짐) | κ |", "|---|---|---|---|---|"]
+        cnt = {f: sum(v for (p_, f_), v in hb["n"].items() if f_ == f) for f in hb["feats"]}
+        for f in sorted(hb["feats"], key=lambda f_: -cnt[f_])[:15]:                    # 의견이 많은 속성 15개
+            L.append(f"| {f} {cname_.get(f, '')} | {cnt[f]} | {hb['mu'][f]:+.2f} | {hb['sigma'][f]:.2f} | {hb['kappa'][f]:.2f} |")
+        L.append("")
+        for (p_, f), b_ in sorted(hb["beta"].items()):
+            n_ = hb["n"].get((p_, f), 0)
+            own = twins["cat"].ev[p_].get(f, [])
+            hrows.append([p_, f, cname_.get(f, ""), n_, round(float(np.mean(own)), 3) if own else "",
+                          round(b_, 3), round(hb["mu"][f], 3), round(hb["kappa"][f], 3)])
     tw = twins["cat"]
     L += ["## 사람 유사도 (Layer 1, 도메인별)", "", "| P | Q | 도메인 | S_A | S_V | 짝 수 | Sim |", "|---|---|---|---|---|---|---|"]
     srows = []
@@ -160,6 +187,8 @@ def main():
     open(os.path.join(d, "eval_t6.md"), "w", encoding="utf-8").write("\n".join(L) + "\n")
     write_jsonl(os.path.join(d, "predictions_t6.jsonl"), [r for c in conds for r in preds[c]])
     write_csv(os.path.join(d, "sim_t6.csv"), ["P", "Q", "도메인", "S_A", "S_V", "짝 수", "Sim"], srows)
+    if hrows:
+        write_csv(os.path.join(d, "hb_taste.csv"), ["사람", "속성 ID", "속성 이름", "의견 수 n", "본인 평균 e", "β̂ (HB)", "μ (전체)", "κ"], hrows)
     byq = {c: {r["mention_id"]: r for r in preds[c]} for c in conds}
     from assign import load_book
     cname = {c["id"]: c["name"] for cats in load_book(d)[0]["domains"].values() for c in cats}   # 범주 ID → 이름

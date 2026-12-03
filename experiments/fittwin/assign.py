@@ -6,6 +6,7 @@ python3 experiments/fittwin/assign.py --run mid
 규칙
   - 코드북: codebook.json(사람 검토 후 v1)이 있으면 그것, 없으면 codebook_draft.json (결과에 '검토 전' 표시).
   - 꼬리표마다 그 입장의 도메인 범주 + '공통' 범주 중에서만 고른다 (목록 밖 범주를 만들지 않음).
+    꼬리표가 적어 '소분야'로 모인 도메인은 소분야 범주(S-) + 공통 범주. 공통 후보는 사람이 채택한 뒤에만 쓴다.
   - 방향: 대상이 그 범주의 + 쪽 성질이면 +1, − 쪽이면 −1. 반대말을 따로 범주로 두지 않는다 (공리 N11).
   - 맞는 범주가 없거나 평가어·결과라서 특징이 아니면 '없음' → 대기열(queue.csv).
     대기열에서 2명 이상 · 3회 이상 쓴 꼬리표는 '새 개념 후보'로 표시 → 사람이 코드북에 범주를 더할지 정한다.
@@ -18,7 +19,7 @@ python3 experiments/fittwin/assign.py --run mid
 """
 import argparse, os
 from collections import defaultdict
-from ftcommon import (run_dir, read_jsonl, read_json, write_json, write_csv, get_llm, parse_json, data_dir, COMMON)
+from ftcommon import (run_dir, read_jsonl, read_json, write_json, write_csv, get_llm, parse_json, data_dir, COMMON, SMALL)
 
 SYSTEM = "너는 코드북에 따라 꼬리표를 분류하는 코더다. 정해진 범주 목록 밖의 범주를 만들지 않는다. JSON으로만 답한다."
 USER = """도메인: {dom}
@@ -45,9 +46,21 @@ def load_book(d):
     return read_json(p), False
 
 
+def active_cats(book):
+    """도메인 → 쓸 수 있는 범주. 채택되지 않은 공통 후보(candidate)는 뺀다."""
+    return {dom: [c for c in cats if not c.get("candidate")] for dom, cats in book["domains"].items()}
+
+
 def allowed(book, dom):
-    """이 도메인 입장이 고를 수 있는 범주: 그 도메인 범주 + 공통 범주."""
-    return book["domains"].get(dom, []) + (book["domains"].get(COMMON, []) if dom != COMMON else [])
+    """이 도메인 입장이 고를 수 있는 범주: 그 도메인 범주(작은 도메인이면 소분야 범주) + 공통 범주."""
+    cats = active_cats(book)
+    if dom in (COMMON, SMALL):
+        own = cats.get(dom, [])
+    elif dom in cats:                                                     # 범주를 따로 만든 큰 도메인
+        own = cats[dom]
+    else:                                                                 # 소분야로 모인 도메인 (또는 Train에 없던 도메인)
+        own = cats.get(SMALL, [])
+    return own + (cats.get(COMMON, []) if dom != COMMON else [])
 
 
 def collect(recs):

@@ -11,18 +11,21 @@ python3 experiments/fittwin/codebook.py --run mid --apply 검토.xlsx      # 사
 
 절차
   1) Train 추출(extract.jsonl)의 특징(A) 꼬리표를 도메인별로 모은다.
-     서로 다른 꼬리표가 --min-tags 개보다 적은 도메인은 '공통'으로 모은다 (범주를 만들기에 너무 적음).
-  2) 도메인마다 LLM이 꼬리표를 보고 범주 초안을 낸다: 이름 · 정의 · + 쪽 뜻 · − 쪽 뜻 · 예시 꼬리표.
-  3) labeling/1_코드북_검토.xlsx 를 만든다 → 사람이 범주마다 유지/수정/삭제/합치기 를 고르고, 선행연구 대응을 적는다.
-  4) --apply 로 검토 양식을 읽어 codebook.json (version v1, reviewed=true) 을 만든다.
-     검토 전에는 assign.py 가 초안(codebook_draft.json)을 쓰되, 결과에 '검토 전'으로 표시한다.
-모의 모드(MOCK_LLM=1)는 모의 자료의 잠재 특징을 '공통' 범주로 쓴다.
+     서로 다른 꼬리표가 --min-tags 개보다 적은 도메인(과 '기타')은 '소분야'로 모은다 (범주를 만들기에 너무 적음).
+     소분야 범주(S-)는 그 작은 도메인들만 쓴다. 패션처럼 큰 도메인은 고를 수 없다.
+  2) 도메인(과 소분야)마다 LLM이 꼬리표를 보고 범주 초안을 낸다: 이름 · 정의 · + 쪽 뜻 · − 쪽 뜻 · 예시 꼬리표.
+  3) 공통 범주 후보: LLM이 도메인별 초안을 보고 '두 도메인 이상에 되풀이되는 성질'(가격·품질 등)을 0–6개 제안한다.
+     후보는 사람이 '유지'라고 적어야 채택된다 (비우면 버림). 채택된 공통 범주(G-)는 모든 도메인이 쓴다.
+  4) labeling/1_코드북_검토.xlsx 를 만든다 → 사람이 범주마다 유지/수정/삭제/합치기 를 고르고, 선행연구 대응을 적는다.
+  5) --apply 로 검토 양식을 읽어 codebook.json (version v1, reviewed=true) 을 만든다.
+     검토 전에는 assign.py 가 초안(codebook_draft.json)을 쓰되 공통 후보는 빼고, 결과에 '검토 전'으로 표시한다.
+모의 모드(MOCK_LLM=1)는 모의 자료의 잠재 특징을 공통 범주(채택된 것으로)로 쓴다.
 
 출력: codebook_draft.json, labeling/1_코드북_검토.xlsx, (--apply 후) codebook.json
 """
 import argparse, os
 from collections import defaultdict
-from ftcommon import (run_dir, read_jsonl, read_json, write_json, get_llm, parse_json, data_dir, DOMAINS, COMMON)
+from ftcommon import (run_dir, read_jsonl, read_json, write_json, get_llm, parse_json, data_dir, DOMAINS, COMMON, SMALL)
 
 SYSTEM = ("너는 소비자 연구의 코드북을 만드는 연구자다. 수단–목적 사슬에서 특징(A)은 '대상이 어떤 것이라고 보는가', "
           "즉 대상의 성질이다. 평가어(좋다·별로다·아쉽다), 본인에게 생기는 결과, 가치는 특징이 아니다. JSON으로만 답한다.")
@@ -38,6 +41,17 @@ USER = """도메인: {dom}
 3. 범주끼리 겹치지 않게 한다. 평가어·결과·가치는 범주로 만들지 않는다.
 4. 꼬리표 대부분이 어느 범주에 들어가게 하되, 억지로 넣지 않는다.
 JSON: {{"categories": [{{"name": "이름", "definition": "한 줄 정의", "plus": "+ 쪽 뜻", "minus": "− 쪽 뜻", "examples": ["꼬리표", "..."]}}]}}"""
+
+
+COMMON_USER = """아래는 도메인별 속성 범주 초안이다 (도메인 · 이름 · 정의).
+{cats}
+
+두 도메인 이상에서 되풀이되는 성질(예: 가격, 품질)을 '공통 범주'로 0–6개 제안하라.
+규칙
+1. 한 도메인에만 있는 성질은 제안하지 않는다. 억지로 채우지 않는다 (없으면 빈 목록).
+2. 공통 범주도 양극 척도다 (+ 쪽 / − 쪽). 이름은 2–6자의 일반 명사.
+3. examples 에는 이 공통 범주와 겹치는 도메인 범주를 "도메인: 이름" 꼴로 적는다.
+JSON: {{"categories": [{{"name": "이름", "definition": "한 줄 정의", "plus": "+ 쪽 뜻", "minus": "− 쪽 뜻", "examples": ["패션: 가격대", "..."]}}]}}"""
 
 
 def collect(recs):
@@ -60,21 +74,27 @@ def collect(recs):
 
 
 def groups_by_size(tags_by_dom, min_tags):
-    """서로 다른 꼬리표가 min_tags 개 이상인 도메인은 따로, 나머지는 '공통'으로 합친다."""
-    groups, pool = {}, {}
+    """서로 다른 꼬리표가 min_tags 개 이상인 도메인은 따로, 나머지는 '소분야'로 합친다.
+    → (묶음 {도메인|소분야: 꼬리표}, 소분야에 들어간 도메인 목록)."""
+    groups, pool, small = {}, {}, []
     for dom, tags in tags_by_dom.items():
         if len(tags) >= min_tags and dom != "기타":
             groups[dom] = dict(tags)
         else:
-            pool.update(tags)                                              # 작은 도메인·기타 → 공통
+            pool.update(tags)                                              # 작은 도메인·기타 → 소분야
+            small.append(dom)
     if pool:
-        groups[COMMON] = pool
-    return groups
+        groups[SMALL] = pool
+    return groups, sorted(small)
 
 
 def dom_code(dom):
-    """범주 ID 앞부분: 도메인 목록 순서 D01… / 공통은 G."""
-    return "G" if dom == COMMON else f"D{DOMAINS.index(dom) + 1:02d}" if dom in DOMAINS else "D99"
+    """범주 ID 앞부분: 도메인 목록 순서 D01… / 소분야는 S / 공통은 G."""
+    if dom == COMMON:
+        return "G"
+    if dom == SMALL:
+        return "S"
+    return f"D{DOMAINS.index(dom) + 1:02d}" if dom in DOMAINS else "D99"
 
 
 def draft_llm(llm, dom, tags):
@@ -85,6 +105,16 @@ def draft_llm(llm, dom, tags):
     text, _ = llm.chat(system=SYSTEM, user=USER.format(dom=dom, items=lines, lo=3, hi=hi),
                        temperature=0, max_tokens=2500, seed=0, json_mode=True)
     return [c for c in ((parse_json(text) or {}).get("categories") or []) if isinstance(c, dict) and c.get("name")]
+
+
+def draft_common(llm, groups):
+    """공통 범주 후보 (LLM). 도메인별 초안을 보고 두 도메인 이상에 되풀이되는 성질만. 사람이 채택해야 들어감."""
+    if len(groups) < 2:                                                    # 도메인이 하나뿐이면 공통을 따질 수 없음
+        return []
+    lines = "\n".join(f"- {dom} · {c['name']} · {c.get('definition', '')}" for dom, cats in groups.items() for c in cats)
+    text, _ = llm.chat(system=SYSTEM, user=COMMON_USER.format(cats=lines), temperature=0, max_tokens=1500, seed=0, json_mode=True)
+    cats = [c for c in ((parse_json(text) or {}).get("categories") or []) if isinstance(c, dict) and c.get("name")]
+    return [{**c, "candidate": True} for c in cats[:6]]                    # candidate: 사람이 '유지'라고 적어야 채택
 
 
 def draft_mock(syn):
@@ -112,9 +142,13 @@ def write_review_form(path, draft):
         "  수정이면 '수정 이름'·'수정 정의'·'수정 + 쪽'·'수정 − 쪽' 중 바꿀 것만 적습니다.",
         "  합치기면 '합칠 범주 ID'에 남길 범주의 ID를 적습니다 (이 범주의 꼬리표가 그쪽으로 갑니다).",
         "  선행연구 대응: 같은 속성이 선행연구에 있으면 문헌·속성 이름을 적고, 없으면 '데이터만'이라고 적습니다.",
+        "도메인 칸이 '소분야'인 범주(S-)는 꼬리표가 적은 도메인들을 모아 만든 것입니다. 그 도메인들만 씁니다 (아래 줄에 목록).",
+        "도메인 칸이 '공통'인 범주(G-)는 LLM이 제안한 후보입니다. 모든 도메인이 쓰게 되므로, 채택하려면 판단에 '유지'(또는 '수정')를 적습니다. 비우면 버립니다.",
+        "  공통 범주를 채택했다면, 같은 뜻의 도메인 범주(예: 패션 '가격대')는 판단 '합치기' + 합칠 범주 ID에 G- ID를 적어 하나로 모읍니다.",
         "빠진 범주가 있으면 '범주 추가' 시트에 적습니다.",
         "점검 기준: ① 평가어(좋다·아쉽다)·결과·가치가 범주가 되지 않았나 ② 반대말이 다른 범주로 갈라지지 않았나 ③ 두 범주가 같은 뜻이 아닌가",
         "다 채우면: python3 experiments/fittwin/codebook.py --run <run> --apply 이 파일",
+        "소분야에 들어간 도메인: " + (", ".join(draft.get("small_domains") or []) or "없음"),
     ], 1):
         ws.cell(i, 1, t).font = F
     ws.column_dimensions["A"].width = 120
@@ -131,6 +165,8 @@ def write_review_form(path, draft):
                     " | ".join(c.get("examples", [])), len(c.get("examples", []))]
             for j, v in enumerate(vals, 1):
                 ws.cell(row, j, v).font = F
+            if c.get("candidate"):
+                ws.cell(row, 16, "공통 후보: 채택하려면 판단에 '유지'").font = F
             for j in range(9, len(cols) + 1):
                 ws.cell(row, j).fill = FILL                                # 사람이 채울 칸
             row += 1
@@ -167,7 +203,7 @@ def apply_review(path, draft):
         if cid not in old:
             continue
         dom, c = old[cid]
-        act = s(r.get("판단")) or "유지"
+        act = s(r.get("판단")) or ("삭제" if c.get("candidate") else "유지")    # 공통 후보는 비우면 버림
         if act == "삭제":
             alias[cid] = None                                              # 이 범주로 배정된 꼬리표는 '없음'
             continue
@@ -187,14 +223,15 @@ def apply_review(path, draft):
         cid = f"{dom_code(dom)}-N{i + 1:02d}"                              # 사람이 추가한 범주
         book[dom].append({"id": cid, "name": name, "definition": s(r.get("정의")), "plus": s(r.get("+ 쪽")),
                           "minus": s(r.get("− 쪽")), "examples": [], "literature": s(r.get("선행연구 대응"))})
-    return {"version": "v1", "reviewed": True, "domains": dict(book), "alias": alias}
+    return {"version": "v1", "reviewed": True, "domains": dict(book), "alias": alias,
+            "small_domains": draft.get("small_domains", [])}
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default="mid")
     ap.add_argument("--data", default="")
-    ap.add_argument("--min-tags", type=int, default=12, help="이보다 꼬리표가 적은 도메인은 '공통'으로 모음")
+    ap.add_argument("--min-tags", type=int, default=12, help="이보다 꼬리표가 적은 도메인은 '소분야'로 모음")
     ap.add_argument("--apply", default="", help="사람이 채운 1_코드북_검토.xlsx → codebook.json (v1 고정)")
     a = ap.parse_args()
     d = run_dir(a.run)
@@ -209,12 +246,16 @@ def main():
     if not recs:
         raise SystemExit("extract.jsonl 이 없습니다. extract_stances.py 를 먼저 실행하세요.")
     llm = get_llm("tagger")
-    draft = {"version": "draft", "reviewed": False, "domains": {}}
+    draft = {"version": "draft", "reviewed": False, "domains": {}, "small_domains": []}
     if llm is None:                                                        # 모의 모드
         syn = read_json(os.path.join(data_dir(a.run, a.data), "_mock_synonyms.json"))
         groups = {COMMON: draft_mock(syn)}
     else:
-        groups = {dom: draft_llm(llm, dom, tags) for dom, tags in groups_by_size(collect(recs), a.min_tags).items()}
+        by_size, draft["small_domains"] = groups_by_size(collect(recs), a.min_tags)
+        groups = {dom: draft_llm(llm, dom, tags) for dom, tags in by_size.items()}
+        common = draft_common(llm, groups)                                 # 공통 후보 (사람이 채택)
+        if common:
+            groups[COMMON] = common
     for dom, cats in groups.items():
         draft["domains"][dom] = [{"id": f"{dom_code(dom)}-{i + 1:02d}", **c} for i, c in enumerate(cats)]
     write_json(draft_p, draft)
@@ -222,7 +263,10 @@ def main():
     form = os.path.join(d, "labeling", "1_코드북_검토.xlsx")
     write_review_form(form, draft)
     for dom, cats in draft["domains"].items():
-        print(f"{dom}: 범주 초안 {len(cats)}개 — " + ", ".join(c["name"] for c in cats))
+        print(f"{dom}{' (후보)' if dom == COMMON and any(c.get('candidate') for c in cats) else ''}: 범주 초안 {len(cats)}개 — "
+              + ", ".join(c["name"] for c in cats))
+    if draft["small_domains"]:
+        print("소분야로 모은 도메인: " + ", ".join(draft["small_domains"]))
     print(f"→ {draft_p}\n사람 검토 양식: {form}")
 
 
