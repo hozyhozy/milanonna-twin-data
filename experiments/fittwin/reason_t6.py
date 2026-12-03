@@ -168,7 +168,7 @@ def main():
 
     def run_extract(items, label):
         """(조건, 질의, 이유 문장) → 같은 추출기. 이미 한 것은 건너뜀."""
-        todo = [x for x in items if (x[0], x[1]) not in done]
+        todo = [x for x in items if (x[0], x[1]) not in done or done[(x[0], x[1])]["reason"] != x[2]]   # 문장이 바뀌었으면 다시
         print(f"{label} 이유 문장 추출: 남은 {len(todo)}건", flush=True)
         with open(ex_p, "a", encoding="utf-8") as f, ThreadPoolExecutor(a.workers) as pool:
             for k, r in enumerate(pool.map(ext, todo)):
@@ -277,10 +277,13 @@ def main():
             out.append(f"{n}. {FEEL[s]} — 근거가 된 말: {said}")
         return "\n".join(out)
 
+    def vuser(c, i, k):
+        q = Qall[i]
+        return VERB_USER.format(topic=q["topic"], kind=q["kind"], domain=q["domain"], stance=stance_of[c][i], items=items_text(c, i, k))
+
     def verb(item):
         c, i, k = item
-        q = Qall[i]
-        user = VERB_USER.format(topic=q["topic"], kind=q["kind"], domain=q["domain"], stance=stance_of[c][i], items=items_text(c, i, k))
+        user = vuser(c, i, k)
         text, meta = llm.chat(system=VERB_SYSTEM, user=user, temperature=0, max_tokens=200, seed=0, json_mode=True)
         from ftcommon import parse_json
         j = parse_json(text) or {}
@@ -288,7 +291,12 @@ def main():
                 "user": user, "reason": j.get("reason", "") if isinstance(j, dict) else "", "raw": text, "model": meta.get("model")}
 
     def run_verbal(items, label):
-        todo = [x for x in items if (f"{x[0]}-문장@{x[2]}", x[1]) not in vdone and rank[x[0]][x[1]]]
+        todo = [x for x in items if rank[x[0]][x[1]] and ((f"{x[0]}-문장@{x[2]}", x[1]) not in vdone
+                                                          or vdone[(f"{x[0]}-문장@{x[2]}", x[1])]["user"] != vuser(*x))]   # 근거가 바뀌었으면 다시
+        for x in items:                                                                # 근거가 없어진 질의는 예전 문장을 지움
+            if not rank[x[0]][x[1]]:
+                vdone.pop((f"{x[0]}-문장@{x[2]}", x[1]), None)
+                done.pop((f"{x[0]}-문장@{x[2]}", x[1]), None)
         print(f"{label} 온톨로지 문장 만들기: 남은 {len(todo)}건", flush=True)
         with open(vb_p, "a", encoding="utf-8") as f, ThreadPoolExecutor(a.workers) as pool:
             for k, r in enumerate(pool.map(verb, todo)):
