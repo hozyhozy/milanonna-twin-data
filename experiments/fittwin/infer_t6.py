@@ -10,7 +10,8 @@ Layer 1  사람 유사도 Sim(P,Q | 도메인)
            S_V = Schwartz 가치 언급 분포 코사인 (찬반·효과 무관, 추론 가치 0.5배; 12/03 방식 B)
                  '같은 가치를 기준으로 물건을 보나' — 그 가치를 좋아하는지는 보지 않는다
            Sim = max(λ, w_A·S_A + w_V·S_V)  — 찬반 일치는 넣지 않는다
-Layer 2  속성 인식 투표 (대상 계층 관련도: 같은 대상 1.0 · 같은 종류 0.5 · 같은 도메인 0.25)
+Layer 2  속성 인식 모으기 (대상 계층 관련도: 같은 대상 1.0 · 같은 종류 0.5 · 같은 도메인 0.25)
+           같은 대상·종류 의견이 near_min(3)개 이상이면 같은 도메인의 다른 물건 의견은 빼고 가까운 의견만 씀
            상자 안 속성 의견마다 '속성 범주 + 방향'만 기록 — 감성·찬반·원문 문장은 넘기지 않는다
            표 무게 = 관련도 × Sim(P, 상자 주인) (본인 상자는 ×1)
            → π(f) 속성 비중, m(f) 방향 가중평균 (−1 … +1)
@@ -28,6 +29,7 @@ Layer 3  본인 판단 (다속성 태도 모형: U = Σ π(f)·m(f)·β̂(P,f))
   O1           본인 온톨로지만: 본인 상자로만 투표, 사전값 0
   O2-HB        제안: 모두의 상자로 투표(Sim 가중) + Layer 3 HB (취향 퍼짐을 데이터에서 추정)
   O2-simprior  12/03 이전 Layer 3: 사전값 = Sim 가중 닮은 사람 평균, κ 고정 (HB 와 비교용)
+  O2-HB-all   Layer 2 에서 가까운 의견이 충분해도 같은 분야(먼) 의견까지 전부 반영 (12/03 이전)
   O2-HB-Vsigned S_V 를 찬반 × 효과 부호가 있는 분포로 (12/03 이전 방식 A: 어떤 가치를 편드나)
   O2-HB-Vonly  Sim 을 가치(S_V)로만
   O2-HB-Aonly  Sim 을 속성 일치(S_A)로만 — V 의 기여 확인용
@@ -40,7 +42,7 @@ import numpy as np
 from ftcommon import sym_sim, STANCE_SCORE, POL2STANCE
 from profiles import by_person, value_profile, cosine
 
-CONDS = ["MAJ", "O1", "O2-HB", "O2-simprior", "O2-HB-Vsigned", "O2-HB-Vonly", "O2-HB-Aonly", "O2-HB-flat", "O2-HB-class", "O2-pol"]
+CONDS = ["MAJ", "O1", "O2-HB", "O2-simprior", "O2-HB-all", "O2-HB-Vsigned", "O2-HB-Vonly", "O2-HB-Aonly", "O2-HB-flat", "O2-HB-class", "O2-pol"]
 
 
 class TextSim:
@@ -83,7 +85,9 @@ def flat_clusters(tags, tau):
 class Twin:
     """Train 상자들과 파라미터로 사람 × 대상 입장을 계산한다. mode: cat(속성 범주) / class / flat."""
 
-    def __init__(self, boxes, params, tsim, mode="cat", sim_mode="AV", flat=None, hb_opts=None, v_signed=False):
+    def __init__(self, boxes, params, tsim, mode="cat", sim_mode="AV", flat=None, hb_opts=None, v_signed=False,
+                 backoff=True):
+        self.backoff = backoff                                                       # Layer 2: 가까운 의견이 충분하면 먼 의견 빼기
         self.P, self.ts, self.mode, self.sim_mode = params, tsim, mode, sim_mode   # sim_mode: AV / V / A
         self.hb_opts = hb_opts or {}                                                 # HB 표집 설정 (draws·tune·chains·seed)
         self._hb = None                                                              # HB 적합 결과 (처음 쓸 때 한 번)
@@ -153,16 +157,23 @@ class Twin:
 
     # ---------- Layer 2 ----------
     def votes(self, p, topic, kind, dom, borrow):
-        """→ π(f), m(f), 빌린 비중, 투표 상자 목록."""
+        """→ π(f), m(f), 빌린 비중, 반영한 의견 목록.
+        관련 의견을 가중 평균한다. backoff 이면 같은 대상·종류(가까운) 의견이 near_min 개 이상일 때
+        같은 분야의 다른 물건(먼) 의견은 빼고 가까운 의견만 쓴다 — 먼 의견이 많아 가까운 의견을 덮는 것을 막음 (12/03)."""
         wsum, dsum, lst = defaultdict(float), defaultdict(float), []
         own = tot = 0.0
-        for b, f, d, _ in self.items:                                                # 의견 하나 = 표 하나 (감성은 안 씀)
-            if not borrow and b["holder"] != p:                                      # O1: 본인 상자만
+        cand = []                                                                    # (의견, 범주, 방향, 관련도)
+        for b, f, d, _ in self.items:                                                # 의견 하나씩 (감성은 안 씀)
+            if not borrow and b["holder"] != p:                                      # O1: 본인 의견만
                 continue
             r = self.rel(topic, kind, dom, b)
-            if r <= 0:
-                continue
-            w = r * (1.0 if b["holder"] == p else self.sim(p, b["holder"], dom))       # 표 무게 = 관련도 × Sim
+            if r > 0:
+                cand.append((b, f, d, r))
+        near = self.P["rel"]["kind"]                                                 # 같은 종류 이상 = 가까운 의견
+        if self.backoff and sum(r >= near for *_, r in cand) >= self.P.get("near_min", 3):
+            cand = [c for c in cand if c[3] >= near]                                 # 가까운 의견이 충분 → 먼 의견 뺌
+        for b, f, d, r in cand:
+            w = r * (1.0 if b["holder"] == p else self.sim(p, b["holder"], dom))       # 반영 무게 = 관련도 × Sim
             wsum[f] += w
             dsum[f] += w * d                                                         # 방향 가중합
             tot += w
