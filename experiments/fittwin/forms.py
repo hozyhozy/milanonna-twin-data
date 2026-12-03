@@ -86,8 +86,9 @@ def form_gold(d, path, persons, classes, amap):
 
 # ---------------- 3) 속성 범주 배정 확인 ----------------
 def form_assign(d, path, persons, n, seed):
-    from assign import load_book, allowed
+    from assign import load_book, active_cats
     book, _ = load_book(d)
+    cats_by = active_cats(book)                                                    # 채택 안 된 공통 후보는 빼고
     am = read_json(os.path.join(d, "assign.json"))["map"]
     graph = read_json(os.path.join(d, "graph.json"))
     seen, pool = set(), defaultdict(list)
@@ -106,11 +107,11 @@ def form_assign(d, path, persons, n, seed):
     _guide(wb, [
         "T4 속성 범주 배정을 확인하는 양식입니다. 한 줄 = 특징(A) 꼬리표 하나.",
         "'범주 목록' 시트를 보고, 꼬리표마다 범주 하나와 방향(+/−)을 고릅니다. 모델 답은 숨겨 두었습니다.",
-        "  범주: 그 줄의 도메인 범주 또는 공통(G-) 범주에서 고릅니다. 맞는 것이 없거나 평가어·결과면 '없음'.",
+        "  범주: 그 줄의 도메인 범주(작은 도메인은 소분야 S- 범주) 또는 공통(G-) 범주에서 고릅니다. 맞는 것이 없거나 평가어·결과면 '없음'.",
         "  방향: 대상이 그 범주의 + 쪽 성질이면 +, − 쪽이면 −.",
         "다 채우면: python3 experiments/fittwin/forms.py --run <run> --score-assign 이 파일 → 일치율·κ",
     ], F)
-    labels = ["없음"] + [f"{c['id']} {c['name']}" for cats in book["domains"].values() for c in cats]
+    labels = ["없음"] + [f"{c['id']} {c['name']}" for cats in cats_by.values() for c in cats]
     rows = [[i + 1, b["holder"], b["domain"], b["topic"], b["A_tag"], (b.get("phrases") or {}).get("A") or ""] for i, b in enumerate(sample)]
     ws = _sheet(wb, "배정", ["번호", "사람", "도메인", "대상", "A 꼬리표", "원문 구절", "범주", "방향", "메모"],
                 rows, 7, [6, 6, 10, 16, 22, 36, 22, 6, 20], F, B, HEAD, FILL, AL)
@@ -118,7 +119,7 @@ def form_assign(d, path, persons, n, seed):
     for j, c in enumerate(["도메인", "범주", "정의", "+ 쪽", "− 쪽"], 1):
         lst.cell(1, j, c).font = B
     k = 2
-    for dom, cats in book["domains"].items():
+    for dom, cats in cats_by.items():
         for c in cats:
             for j, v in enumerate([dom, f"{c['id']} {c['name']}", c.get("definition", ""), c.get("plus", ""), c.get("minus", "")], 1):
                 lst.cell(k, j, v).font = F
@@ -197,7 +198,8 @@ def form_coding(path, sample, book):
     ws = _sheet(wb, "코딩", COLS4, rows, 6, [10, 6, 20, 60, 5, 7, 14, 9, 22, 16, 6, 7, 16, 14, 9, 12, 16], F, B, HEAD, FILL, AL)
     ws.freeze_panes = "F2"
     lst = wb.create_sheet("목록")
-    cats = ["없음"] + [f"{c['id']} {c['name']}" for cats_ in book["domains"].values() for c in cats_]
+    from assign import active_cats
+    cats = ["없음"] + [f"{c['id']} {c['name']}" for cats_ in active_cats(book).values() for c in cats_]
     cols = {"A": cats, "B": list(SCHWARTZ), "C": ["찬성", "조건부", "반대"], "D": ["직접 진술", "추론"], "E": CD.HARD[1:]}
     for col, vals in cols.items():
         for i, v in enumerate(vals, 1):
