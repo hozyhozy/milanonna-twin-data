@@ -55,13 +55,16 @@ def collect(recs):
     out = defaultdict(lambda: {"n": 0, "persons": set(), "ex": ""})
     for r in recs:
         for s in r["ext"]["stances"]:
-            a = s.get("attribute")
-            if not a or not a.get("tag"):
-                continue
-            t = out[(s.get("domain", "기타"), a["tag"])]
-            t["n"] += 1
-            t["persons"].add(r["person"])
-            t["ex"] = t["ex"] or f"{s['topic']}: {(a.get('phrase') or '')[:30]}"
+            ops = s.get("opinions")                                       # 확장 ASQP: 속성 의견 여러 개
+            if ops is None:
+                ops = [s["attribute"]] if s.get("attribute") else []
+            for a in ops:
+                if not a or not a.get("tag"):
+                    continue
+                t = out[(s.get("domain", "기타"), a["tag"])]
+                t["n"] += 1
+                t["persons"].add(r["person"])
+                t["ex"] = t["ex"] or f"{s['topic']}: {(a.get('phrase') or '')[:30]}"
     return out
 
 

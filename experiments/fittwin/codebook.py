@@ -45,14 +45,17 @@ def collect(recs):
     out = defaultdict(lambda: defaultdict(lambda: {"n": 0, "persons": set(), "ex": []}))
     for r in recs:
         for s in r["ext"]["stances"]:
-            a = s.get("attribute")
-            if not a or not a.get("tag"):                                 # 특징이 없는 입장은 건너뜀
-                continue
-            t = out[s.get("domain", "기타")][a["tag"]]
-            t["n"] += 1
-            t["persons"].add(r["person"])
-            if len(t["ex"]) < 1:                                           # 예 구절 하나만 (프롬프트 길이)
-                t["ex"].append(f"{s['topic']}: {(a.get('phrase') or '')[:30]}")
+            ops = s.get("opinions")                                       # 확장 ASQP: 속성 의견 여러 개
+            if ops is None:                                               # 예전 스키마: A 하나
+                ops = [s["attribute"]] if s.get("attribute") else []
+            for a in ops:
+                if not a or not a.get("tag"):
+                    continue
+                t = out[s.get("domain", "기타")][a["tag"]]
+                t["n"] += 1
+                t["persons"].add(r["person"])
+                if len(t["ex"]) < 1:                                       # 예 구절 하나만 (프롬프트 길이)
+                    t["ex"].append(f"{s['topic']}: {(a.get('phrase') or '')[:30]}")
     return out
 
 

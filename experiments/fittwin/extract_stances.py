@@ -10,56 +10,169 @@ python3 experiments/fittwin/extract_stances.py --run mid --data data/influencers
   - 시점 규칙: Train 구간 발화만 관계도에 들어간다 (MR7). --split Holdout 은 T6 평가의 정답 입장을 따로 뽑을 때만 쓰고,
     결과는 extract_holdout.jsonl 에 따로 저장한다 (graph.py 는 이 파일을 읽지 않음).
   - 질문–답 경계: 인터뷰면 질문을 함께 주고, 혼잣말 영상이면 '질문 없음'으로 준다.
-  - 세 질문 칸 판별: 기존 P01 파일럿의 추출 프롬프트(A "어떤 것이라고 보나" / C "나에게 무엇이 생기나" / V "왜 중요한가")를
-    그대로 쓰고, 입장마다 도메인(domain, 분야)과 종류(kind)를 더 받는다 — 대상 계층 '대상 → 종류 → 분야' (Stage 0·Layer 2).
-  - 원문 구절 보존: phrase가 원문에 그대로 있는지(grounded) 표시한다 (MR4).
+  - 스키마: 확장 ASQP + V (2026-12-03). 입장(대상·도메인·종류·전체 찬반·트리거) 아래 속성 의견 여러 개
+    (꼬리표·의견어·감성, 결과 C는 말했을 때만), 가치 V 0–1개. 방향(+/−)과 속성 범주는 T4(assign.py)에서 붙는다.
+  - 원문 복사 제약: 트리거·의견어·C·V 구절은 원문에 그대로 있어야 한다. 없으면 가장 가까운 원문 조각으로 고치고,
+    그래도 안 맞으면 grounded=false (공리 N13).
 
 출력: runs/fittwin/<run>/extract.jsonl, tags.json  (--split Holdout 이면 extract_holdout.jsonl)
 """
 import argparse, os, json
 from ftcommon import (data_dir, load_corpus, split_for, run_dir, read_jsonl, write_json, read_json, get_llm, is_mock,
                       parse_json, CATEGORIES, DOMAINS)
-from common import TagBook, EXTRACT_SYSTEM, extract_prompt          # 기존 ontology/common.py (P01 파일럿과 같은 프롬프트)
-from extract import clean as clean_ext, grow                        # 기존 ontology/extract.py 의 정리·꼬리표 늘리기
+import difflib
+from common import TagBook, SCHWARTZ, POLARITY, EVIDENCE           # 기존 ontology/common.py (꼬리표 목록·Schwartz 10칸)
 
-# 기존 프롬프트 뒤에 붙이는 추가 지시: 입장마다 도메인(분야)과 종류를 적게 한다 (대상 계층: 대상 → 종류 → 분야)
-DOMAIN_RULE = ("\n\n추가 규칙: stances의 각 입장에 두 필드를 더 넣는다.\n"
-               "- \"domain\": 대상의 분야를 다음 중 하나로: " + " | ".join(DOMAINS) + "\n"
-               "- \"kind\": 대상보다 한 단계 일반적인 종류 이름 (2–6자 명사). 예: 유행하는 옷 → 옷, 한정판 운동화 → 운동화, "
-               "세일 충동구매 → 쇼핑, 아들과의 여행 → 여행")
 NO_QUESTION = "(질문 없음 — 영상에서 본인이 스스로 한 말)"            # 혼잣말 영상의 질문 자리
 
 
-def fields_from_raw(raw):
-    """LLM 원응답에서 입장별 (domain, kind)를 꺼낸다. clean_ext가 거르는 조건(dict이고 topic이 있음)과 같은 순서로."""
-    out = []
+# ---------------- 추출 스키마: 확장 ASQP + V (2026-12-03) ----------------
+# ASQP(Zhang et al., 2021)의 (속성 범주, 속성어, 의견어, 감성)에 세 칸을 더한다:
+#   주체(누구의 의견인가) · 전체 입장(T6 정답) · 방향(대상이 속성의 어느 쪽인가 — T4 배정에서 붙음)
+# 한 입장 아래 속성 의견이 여러 개 올 수 있다 ("디자인은 예쁜데 한철이라 안 사요" → 의견 2개).
+# 결과(C)는 선택 칸: 본인이 '그래서 나에게 무엇이 생기는지' 말했을 때만 적는다. 가치(V)는 입장마다 0–1개.
+# 모든 구절은 원문 그대로 복사해야 한다 (복사 제약, 공리 N13). 못 맞추면 가장 가까운 원문 조각으로 고친다.
+SYSTEM = """너는 인터뷰 발화를 입장 구조로 분해하는 코더다. 분류가 아니라 분해다.
+한 답에서 입장이 여러 개, 한 입장에서 속성 의견이 여러 개 나올 수 있다. 말하지 않은 칸은 null로 둔다.
+본인이 말하지 않은 이유·가치를 추측으로 채우지 않는다. 구절은 원문 그대로 복사한다. 반드시 JSON 하나로만 답한다.
+답은 자동 자막이라 틀린 단어·끊긴 말이 섞여 있다."""
+
+USER = """[질문]
+{question}
+
+[답]
+{answer}
+
+[도메인 목록] {domains}
+
+[Schwartz 10칸]
+{schwartz}
+
+[지금까지의 특징·결과 꼬리표 — 같은 뜻이면 이 말을 그대로 쓰고, 없을 때만 새로 만든다]
+{tags}
+
+규칙
+1. stances: 답에서 '무엇에 대해 찬성·반대하는지'가 드러나는 입장마다 하나. 없으면 빈 목록.
+   - topic: 입장의 대상, 짧은 명사구 / domain: 도메인 목록에서 하나 / kind: 대상보다 한 단계 일반적인 종류(2–6자 명사)
+     예: 유행하는 옷 → 옷, 한정판 운동화 → 운동화, 세일 충동구매 → 쇼핑
+   - polarity: 대상 전체에 대한 입장 — 찬성 | 반대 | 조건부
+   - trigger: 그 입장을 드러낸 원문 구절 (예: "안 사요", "꼭 해 보세요")
+   - evidence_polarity: 직접 진술 | 관찰 | 추론
+   - opinions: 대상의 성질에 대한 의견마다 하나 (0개 이상). 성질 하나 = 의견 하나.
+       tag: 성질을 나타내는 꼬리표 (10자 안팎, 평가어가 아니라 대상의 성질: "한철이다", "로고가 크다")
+       phrase: 의견어 — 원문 구절 그대로
+       sentiment: 본인이 그 성질을 좋게 보나 — 긍정 | 부정 | 중립
+       consequence: 선택. 본인이 '그래서 나에게 무엇이 생기는지'를 말했을 때만 {{"tag": 꼬리표, "phrase": 원문 구절}}, 아니면 null
+         (가치 이름이나 평가어를 쓰지 않는다)
+     예: "디자인은 예쁜데 한철이라 안 사요" → polarity 반대, opinions [디자인이 예쁘다 / "디자인은 예쁜데" / 긍정,
+         한철이다 / "한철이라" / 부정]
+   - value: {{"words": 정리된 말, "schwartz": 10칸 중 1~2개, "effect": "지킴" 또는 "해침", "phrase": 원문 구절}} 또는 null
+     effect는 '대상이 그 가치를 지키는지 해치는지'. 이유가 전혀 없으면 null.
+   - evidence_value: 직접 진술(본인이 왜 중요한지 말함) | 추론 | value가 null이면 null
+2. 모든 phrase·trigger는 [답]에 실제로 있는 문자열을 그대로 복사한다.
+
+JSON 형식:
+{{"stances": [{{"topic": "...", "domain": "...", "kind": "...", "polarity": "...", "trigger": "...", "evidence_polarity": "...",
+  "opinions": [{{"tag": "...", "phrase": "...", "sentiment": "...", "consequence": null}}],
+  "value": {{"words": "...", "schwartz": ["..."], "effect": "...", "phrase": "..."}} 또는 null, "evidence_value": "..." 또는 null}}]}}"""
+
+SENT = {"긍정": 1, "부정": -1, "중립": 0}                              # 감성 → 점수
+
+
+def ground(p, text):
+    """구절을 원문에 맞춘다 (복사 제약). → (구절, 원문에 있나). 그대로 없으면 가장 긴 공통 조각이
+    구절 길이의 60% 이상일 때 그 원문 조각으로 바꾼다."""
+    p = (p or "").strip()
+    if not p:
+        return "", None
+    if p in text:
+        return p, True
+    m = difflib.SequenceMatcher(None, text, p, autojunk=False).find_longest_match(0, len(text), 0, len(p))
+    if m.size >= max(3, 0.6 * len(p)):
+        return text[m.a:m.a + m.size].strip(), True                # 원문 조각으로 고침
+    return p, False                                                 # 못 맞춤 → N13 위반으로 셈
+
+
+def clean_asqp(raw, text):
+    """LLM 원응답 → 정리된 추출 (구절은 원문에 맞춤). 예전 칸(attribute·consequence)도 첫 의견으로 채운다 (T7 판 호환)."""
+    out = {"situation": "기타", "stances": [], "episodes": [], "trait_cues": [], "style": "", "schema": "asqp+v"}
     for s in (raw or {}).get("stances") or []:
-        if isinstance(s, dict) and s.get("topic"):                 # clean_ext 와 같은 거름 조건
-            dom = s.get("domain") or s.get("category")              # 모의 자료는 category 만 있음
-            dom = dom if dom in DOMAINS else "기타"                 # 목록 밖이면 '기타'
-            kind = str(s.get("kind") or s.get("topic")).strip()     # 종류가 없으면 대상 이름으로
-            out.append((dom, kind))
+        if not isinstance(s, dict) or not s.get("topic"):
+            continue
+        dom = s.get("domain") or s.get("category")
+        dom = dom if dom in DOMAINS else "기타"
+        trig, trig_ok = ground(s.get("trigger") or s.get("topic_phrase"), text)
+        ops = []
+        for o in s.get("opinions") or []:
+            if not isinstance(o, dict) or not o.get("tag"):
+                continue
+            ph, ok = ground(o.get("phrase"), text)
+            c = o.get("consequence")
+            cph, cok = ground(c.get("phrase"), text) if isinstance(c, dict) and c.get("tag") else ("", None)
+            ops.append({"tag": str(o["tag"]).strip(), "phrase": ph, "grounded": ok,
+                        "sentiment": o.get("sentiment") if o.get("sentiment") in SENT else "중립",
+                        "consequence": {"tag": str(c["tag"]).strip(), "phrase": cph, "grounded": cok}
+                        if isinstance(c, dict) and c.get("tag") else None})
+        v = s.get("value")
+        if isinstance(v, dict) and v.get("words"):
+            sch = v.get("schwartz") or []
+            sch = [sch] if isinstance(sch, str) else list(sch)
+            vph, vok = ground(v.get("phrase"), text)
+            ev_v = s.get("evidence_value")
+            value = {"words": str(v["words"]).strip(), "schwartz": sch, "effect": v.get("effect"), "phrase": vph,
+                     "grounded": vok, "evidence": ev_v if ev_v in EVIDENCE else "추론"}
+        else:
+            value = None
+        ev_p = s.get("evidence_polarity")
+        first = ops[0] if ops else None
+        out["stances"].append({
+            "topic": str(s["topic"]).strip(), "domain": dom, "kind": str(s.get("kind") or s["topic"]).strip(),
+            "category": dom if dom in CATEGORIES else "기타",
+            "polarity": s.get("polarity") if s.get("polarity") in POLARITY else None,
+            "evidence": ev_p if ev_p in EVIDENCE else "추론",
+            "trigger": trig, "trigger_grounded": trig_ok, "topic_phrase": trig, "topic_grounded": trig_ok,
+            "opinions": ops, "value": value,
+            "attribute": {k: first[k] for k in ("tag", "phrase", "grounded")} if first else None,   # 호환: 첫 의견
+            "consequence": first["consequence"] if first else None})
     return out
 
 
+def grow_asqp(tb, ext):
+    """새 꼬리표 여부를 표시하고 목록에 넣는다 (의견 A, 결과 C, 가치 V)."""
+    for s in ext["stances"]:
+        for o in s.get("opinions") or []:
+            o["new"] = tb.is_new("A", o["tag"]); tb.add("A", o["tag"])
+            if o.get("consequence"):
+                tb.add("C", o["consequence"]["tag"])
+        if s.get("value"):
+            tb.add("V", s["value"]["words"])
+
+
+def gold_to_asqp(g):
+    """모의 자료의 정답 구조(A 하나) → 확장 ASQP 원응답 형식."""
+    out = []
+    for s in (g or {}).get("stances") or []:
+        a = s.get("attribute")
+        sent = {"찬성": "긍정", "반대": "부정"}.get(s.get("polarity"), "중립")
+        out.append({**s, "domain": s.get("category"), "trigger": s.get("topic_phrase") or s.get("topic"),
+                    "opinions": [{"tag": a["tag"], "phrase": a.get("phrase"), "sentiment": sent,
+                                  "consequence": s.get("consequence")}] if a else []})
+    return {"stances": out}
+
+
 def extract_one(llm, u, tb):
-    """발화 하나 → 정리된 추출 결과(입장마다 category 포함)."""
+    """발화 하나 → 정리된 추출 결과 (확장 ASQP + V)."""
     question = u.get("question") or NO_QUESTION                    # 질문–답 경계
     if llm is None:                                                 # 모의 모드: 모의 자료의 정답 구조를 그대로
-        raw = u.get("_gold") or {"stances": []}
+        raw = gold_to_asqp(u.get("_gold"))
         meta = {"model": "mock"}
     else:
-        text, meta = llm.chat(system=EXTRACT_SYSTEM, user=extract_prompt(question, u["text"], tb) + DOMAIN_RULE,
-                              temperature=0, max_tokens=1500, seed=0, json_mode=True)   # 온도 0: 같은 입력이면 같은 추출
+        sch = "\n".join(f"- {k}: {v}" for k, v in SCHWARTZ.items()) + "\n- 해당 없음: 10칸 어디에도 안 맞음"
+        text, meta = llm.chat(system=SYSTEM, user=USER.format(question=question, answer=u["text"], domains=" | ".join(DOMAINS),
+                                                              schwartz=sch, tags=tb.prompt_block()),
+                              temperature=0, max_tokens=2000, seed=0, json_mode=True)   # 온도 0: 같은 입력이면 같은 추출
         raw = parse_json(text)
-    ext = clean_ext(raw, u["text"])                                 # 형식 정리 + 구절이 원문에 있는지 표시
-    for s, (dom, kind) in zip(ext["stances"], fields_from_raw(raw)):   # 정리된 입장에 분야·종류를 붙임
-        s["domain"], s["kind"] = dom, kind
-    for s in ext["stances"]:                                        # 빠진 입장은 '기타' / 대상 이름
-        s.setdefault("domain", "기타")
-        s.setdefault("kind", s["topic"])
-        s["category"] = s["domain"] if s["domain"] in CATEGORIES else "기타"   # 브랜드 판(T7) 호환용 범주
-    return ext, meta
+    return clean_asqp(raw, u["text"]), meta
 
 
 def main():
@@ -97,14 +210,14 @@ def main():
     if not train and os.path.exists(os.path.join(d, "tags.json")):  # Holdout: Train 꼬리표 목록에서 시작 (같은 말을 쓰게)
         tb.tags = {k: dict(v) for k, v in read_json(os.path.join(d, "tags.json")).items()}
     for r in done.values():
-        grow(tb, r["ext"])                                          # 이미 뽑은 꼬리표 복원
+        grow_asqp(tb, r["ext"])                                     # 이미 뽑은 꼬리표 복원
     llm = get_llm("tagger")
     with open(out_p, "a", encoding="utf-8") as f:
         for i, u in enumerate(keep):
             if u["utt_id"] in done:
                 continue
             ext, meta = extract_one(llm, u, tb)
-            grow(tb, ext)                                           # 새 꼬리표면 목록에 추가
+            grow_asqp(tb, ext)                                      # 새 꼬리표면 목록에 추가
             rec = {"utt_id": u["utt_id"], "person": u["person"], "video_id": u["video_id"], "date": u["date"],
                    "split": a.split, "question": u.get("question"), "text": u["text"], "ext": ext, "model": meta.get("model")}
             f.write(json.dumps(rec, ensure_ascii=False) + "\n"); f.flush()

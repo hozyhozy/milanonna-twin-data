@@ -89,11 +89,12 @@ def main():
     ts = TextSim([x for b in boxes + qs for x in (b["topic"], b["kind"])])             # Stage 0: 이름 유사도표 한 번에
     flat = flat_clusters([b["A_tag"] for b in boxes if b.get("A_tag")], P["tau_flat"])
     conds = [c for c in a.conds.split(",") if c != "O2-HB-class" or classes]       # 클래스가 없으면 class 조건 생략
-    twins = {"cat": Twin(boxes, P, ts, "cat"), "vonly": Twin(boxes, P, ts, "cat", vonly=True),
-             "flat": Twin(boxes, P, ts, "flat", flat=flat)}
+    twins = {"cat": Twin(boxes, P, ts, "cat"), "vonly": Twin(boxes, P, ts, "cat", sim_mode="V"),
+             "aonly": Twin(boxes, P, ts, "cat", sim_mode="A"), "flat": Twin(boxes, P, ts, "flat", flat=flat)}
     if classes:
         twins["class"] = Twin(boxes, P, ts, "class")
-    which = {"O1": "cat", "O2-HB": "cat", "O2-pol": "cat", "O2-HB-Vonly": "vonly", "O2-HB-flat": "flat", "O2-HB-class": "class"}
+    which = {"O1": "cat", "O2-HB": "cat", "O2-pol": "cat", "O2-HB-Vonly": "vonly", "O2-HB-Aonly": "aonly",
+             "O2-HB-flat": "flat", "O2-HB-class": "class"}
     maj = majority(boxes)
     own_topics = defaultdict(list)
     for b in boxes:
@@ -131,10 +132,11 @@ def main():
         if n:
             L += [f"## {title} (질의 {n})", ""] + table(r, conds) + [""]
 
-    L += ["## 속성 일치 — 투표 1위 속성 범주 = 정답 입장의 A 속성 범주", ""]
-    for c in [x for x in ["O1", "O2-HB", "O2-HB-Vonly"] if x in conds]:
+    L += ["## 속성 일치 — 투표 1위 속성 범주가 정답 입장의 속성 의견 범주 중 하나인가", ""]
+    gcats = {q["id"]: {o["cat"] for o in q.get("opinions") or [] if o["cat"]} for q in qs}
+    for c in [x for x in ["O1", "O2-HB", "O2-HB-Vonly", "O2-HB-Aonly"] if x in conds]:
         pr = {r["mention_id"]: r.get("top") for r in preds[c]}
-        hit = [pr.get(q["id"]) == q["A_cat"] for q in qs if q.get("A_cat")]
+        hit = [pr.get(q["id"]) in gcats[q["id"]] for q in qs if gcats[q["id"]]]
         L.append(f"- {c}: {np.mean(hit):.3f} (A 범주가 있는 질의 {len(hit)}개)" if hit else f"- {c}: 해당 질의 없음")
     L.append("")
     if "O1" in conds and "O2-HB" in conds:
@@ -164,11 +166,13 @@ def main():
     nm = lambda pi: ", ".join(f"{cname.get(k, k)} {v:.2f}" for k, v in pi.items())
     write_csv(os.path.join(d, "eval_t6_rows.csv"),
               ["질의 ID", "사람", "질문", "대상", "종류", "도메인", "처음 보는 대상", "본인 근거", "정답"] + [f"{c} 예측" for c in conds]
-              + ["O2-HB 확신", "O2-HB 빌린 비중", "O2-HB 속성 투표(상위 3)", "정답 A 꼬리표", "정답 A 범주"],
+              + ["O2-HB 확신", "O2-HB 빌린 비중", "O2-HB 속성 투표(상위 3)", "정답 의견 꼬리표", "정답 의견 (범주 방향·감성)"],
               [[q["id"], q["holder"], q.get("question") or "", q["topic"], q["kind"], q["domain"], "예" if not q["seen"] else "",
                 q["own_ev"], q["gold"]] + [byq[c][q["id"]]["pred"] for c in conds]
                + ([byq["O2-HB"][q["id"]]["confidence"], byq["O2-HB"][q["id"]]["borrowed"], nm(byq["O2-HB"][q["id"]]["pi"])] if "O2-HB" in byq else ["", "", ""])
-               + [q.get("A_tag") or "", cname.get(q.get("A_cat"), "")] for q in qs])
+               + [" | ".join(o["tag"] for o in q.get("opinions") or []),
+                  " | ".join(f"{cname.get(o['cat'], '미배정')}{({1: '+', -1: '−'}.get(o['dir'], ''))}·{({1: '긍정', -1: '부정', 0: '중립'}[o['sentiment']])}"
+                             for o in q.get("opinions") or [])] for q in qs])
     print("\n".join(L[:6]))
     print("\n".join(table(res, conds)))
     print(f"→ {os.path.join(d, 'eval_t6.md')}")

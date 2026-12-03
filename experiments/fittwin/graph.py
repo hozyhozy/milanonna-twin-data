@@ -3,13 +3,13 @@
 
 python3 experiments/fittwin/graph.py --run mock
 
-입장 상자 = W3C n-ary 패턴: 주체(holder)·대상(topic)·찬반(polarity)은 정확히 하나,
-특징 A·결과 C·가치 V는 0개 또는 1개, 근거 발화(evidence)는 하나 이상. 상자는 사람마다 따로,
-A·C 클래스와 Schwartz 가치는 사람들이 공유한다 (덱 Figure 4).
+입장 상자 = W3C n-ary 패턴 (확장 ASQP + V, 2026-12-03): 주체(holder)·대상(topic)·전체 찬반(polarity)은 정확히 하나,
+속성 의견(opinions)은 0개 이상 — 의견마다 꼬리표·의견어·감성 하나, 속성 범주·방향 하나(T4), 결과 C는 0–1개(선택).
+가치 V는 입장마다 0–1개. 근거 발화(evidence)는 하나 이상. 상자는 사람마다 따로, 속성 범주·Schwartz 가치는 공유한다.
 
 공리 (닫힌 세계: 빠진 것도 위반)
   N1 상자는 holder·topic·polarity를 정확히 하나씩 가진다 (polarity ∈ 찬성/조건부/반대)
-  N2 A·C는 0–1개, V의 Schwartz 칸은 1–2개 (V가 있으면 효과 '지킴/해침'도 하나)
+  N2 의견마다 감성은 긍정/부정/중립 중 하나, C는 0–1개. V가 있으면 Schwartz 칸 1–2개와 효과 '지킴/해침' 하나
   N3 근거 발화가 하나 이상이고, 모두 holder 본인의 발화다 (MR4)
   N4 근거 발화는 모두 Train 기간이다 (MR7)
   N5 (보고) 구절이 원문에 그대로 있다 — 모델이 구절을 지어냈는지
@@ -20,6 +20,7 @@ A·C 클래스와 Schwartz 가치는 사람들이 공유한다 (덱 Figure 4).
   N10 (보고) 한 상자의 A 꼬리표와 C 꼬리표가 같지 않다
   N11 A 속성 범주가 있으면 방향(+1/−1)도 하나 있다 — 반대말은 같은 범주의 방향으로 (codebook·assign)
   N12 (보고) A 꼬리표가 코드북 범주에 배정되지 않았다 (대기열 queue.csv)
+  N13 트리거·의견어 구절은 원문의 부분 문자열이다 (복사 제약 — 추출 때 가장 가까운 원문 조각으로 고친 뒤에도 안 맞는 것)
 
 중간 발표판(T1–T6): 상자에 도메인·종류(대상 계층)와 A 속성 범주·방향(assign.json)을 붙인다.
 build() 는 eval_t6.py 가 Holdout 정답 입장을 같은 형식으로 만들 때도 쓴다 (관계도 graph.json 에는 Train만).
@@ -41,6 +42,27 @@ def load_maps(d):
     return (read_json(cp) if os.path.exists(cp) else None), (read_json(ap_) if os.path.exists(ap_) else None)
 
 
+SENT = {"긍정": 1, "부정": -1, "중립": 0}
+
+
+def opinions_of(s, dom, am, t2c):
+    """입장 → 속성 의견 목록 (확장 ASQP). 예전 스키마(attribute 하나)는 의견 하나로, 감성은 전체 찬반에서."""
+    raw = s.get("opinions")
+    if raw is None:                                                 # 예전 스키마 호환
+        a, c = s.get("attribute"), s.get("consequence")
+        raw = [{**a, "sentiment": {"찬성": "긍정", "반대": "부정"}.get(s.get("polarity"), "중립"), "consequence": c}] if a else []
+    out = []
+    for o in raw:
+        asg = am.get(dom, {}).get(o["tag"], {})                    # 이 꼬리표의 속성 범주·방향 (T4)
+        c = o.get("consequence")
+        out.append({"tag": o["tag"], "phrase": o.get("phrase"), "grounded": o.get("grounded"),
+                    "sentiment": SENT.get(o.get("sentiment"), 0),   # +1 / 0 / −1 (Layer 3 의 본인 평가)
+                    "cat": asg.get("cat"), "dir": asg.get("dir") or 0,
+                    "A": t2c["A"].get(o["tag"]),                    # 2명 승격 클래스 (비교 조건용)
+                    "C_tag": c["tag"] if c else None, "C_phrase": c and c.get("phrase")})
+    return out
+
+
 def build(recs, classes=None, amap=None, prefix="ST"):
     """추출 결과 + (클래스) + (속성 범주 배정) → 입장 상자 목록."""
     t2c = classes["tag2class"] if classes else {"A": {}, "C": {}}   # 꼬리표 → 클래스 ID (promote.py, 비교용)
@@ -51,7 +73,8 @@ def build(recs, classes=None, amap=None, prefix="ST"):
             a, c, v = s.get("attribute"), s.get("consequence"), s.get("value")
             pol = s.get("polarity")
             dom = s.get("domain", "기타")
-            asg = am.get(dom, {}).get(a["tag"], {}) if a else {}     # 이 꼬리표의 속성 범주·방향
+            ops = opinions_of(s, dom, am, t2c)
+            asg = {"cat": ops[0]["cat"], "dir": ops[0]["dir"]} if ops else {}   # 첫 의견 (예전 칸 호환)
             boxes.append({
                 "id": f"{prefix}-{len(boxes) + 1:05d}",            # 상자 ID (겹치지 않게 일련번호)
                 "holder": r["person"], "topic": s["topic"], "category": s.get("category", "기타"),
@@ -65,11 +88,13 @@ def build(recs, classes=None, amap=None, prefix="ST"):
                 "V": [x for x in (v["schwartz"] if v else []) if x != "해당 없음"],   # Schwartz 칸 (공유 클래스)
                 "V_words": v["words"] if v else None, "V_effect": v.get("effect") if v else None,
                 "V_evidence": v.get("evidence") if v else None,    # 직접 진술 / 추론 (추론은 S_V에서 0.5배)
+                "opinions": ops, "trigger": s.get("trigger") or s.get("topic_phrase"),
                 "evidence": [r["utt_id"]], "date": r["date"],
                 "phrases": {"topic": s.get("topic_phrase"), "A": a and a.get("phrase"), "C": c and c.get("phrase"),
                             "V": v and v.get("phrase")},
                 "grounded": {"topic": s.get("topic_grounded"), "A": a and a.get("grounded"),
                              "C": c and c.get("grounded"), "V": v and v.get("grounded")},
+                "copy_ok": [x for x in [s.get("trigger_grounded")] + [o.get("grounded") for o in ops] if x is not None],
             })
     return boxes
 
@@ -95,21 +120,25 @@ def check(boxes, utt_owner, utt_split, classes=None):
         for k, ok in b["grounded"].items():
             if ok is False:
                 V.append(("N5", b["id"], f"{k} 구절이 원문과 다름"))
-        if b["C_tag"] and any(name in b["C_tag"] for name in SCHWARTZ):
-            V.append(("N6", b["id"], f"C 꼬리표에 가치 이름: {b['C_tag']}"))
-        for k in ("A", "C"):
-            if b[k] and status.get(b[k]) == "대기":
-                V.append(("N7", b["id"], f"{k} {b[k]}는 1명만 씀 (대기)"))
-        if b["C_tag"] and any(w in b["C_tag"] for w in EVAL_WORDS):
-            V.append(("N8", b["id"], f"C 꼬리표에 평가어: {b['C_tag']}"))
-        if b["A_tag"] and any(w in b["A_tag"] for w in EVAL_WORDS):
-            V.append(("N9", b["id"], f"A 꼬리표에 평가·취향어: {b['A_tag']}"))
-        if b["A_tag"] and b["C_tag"] and b["A_tag"].strip() == b["C_tag"].strip():
-            V.append(("N10", b["id"], f"A와 C가 같은 꼬리표: {b['A_tag']}"))
-        if b["A_cat"] and b["A_dir"] not in (1, -1):
-            V.append(("N11", b["id"], f"범주 {b['A_cat']}에 방향 없음"))
-        if b["A_tag"] and not b["A_cat"]:
-            V.append(("N12", b["id"], f"A 꼬리표 미배정 (대기열): {b['A_tag']}"))
+        for o in b.get("opinions") or []:                            # 의견마다
+            if o["sentiment"] not in (1, 0, -1):
+                V.append(("N2", b["id"], f"감성 값 {o['sentiment']}"))
+            if o["C_tag"] and any(name in o["C_tag"] for name in SCHWARTZ):
+                V.append(("N6", b["id"], f"C 꼬리표에 가치 이름: {o['C_tag']}"))
+            if o.get("A") and status.get(o["A"]) == "대기":
+                V.append(("N7", b["id"], f"A {o['A']}는 1명만 씀 (대기)"))
+            if o["C_tag"] and any(w in o["C_tag"] for w in EVAL_WORDS):
+                V.append(("N8", b["id"], f"C 꼬리표에 평가어: {o['C_tag']}"))
+            if any(w in o["tag"] for w in EVAL_WORDS):
+                V.append(("N9", b["id"], f"A 꼬리표에 평가·취향어: {o['tag']}"))
+            if o["C_tag"] and o["tag"].strip() == o["C_tag"].strip():
+                V.append(("N10", b["id"], f"A와 C가 같은 꼬리표: {o['tag']}"))
+            if o["cat"] and o["dir"] not in (1, -1):
+                V.append(("N11", b["id"], f"범주 {o['cat']}에 방향 없음"))
+            if not o["cat"]:
+                V.append(("N12", b["id"], f"A 꼬리표 미배정 (대기열): {o['tag']}"))
+        if any(ok is False for ok in b.get("copy_ok", [])):
+            V.append(("N13", b["id"], "트리거·의견어 구절이 원문에 없음"))
     return V
 
 
@@ -129,14 +158,15 @@ def main():
     persons = sorted({b["holder"] for b in boxes})
     write_json(os.path.join(d, "graph.json"), {"persons": persons, "boxes": boxes})
     write_csv(os.path.join(d, "boxes.csv"),
-              ["상자", "사람", "대상", "종류", "도메인", "찬반", "A 꼬리표", "A 속성 범주", "A 방향", "C 꼬리표", "V(Schwartz)", "V 효과", "V 근거", "근거 발화"],
-              [[b["id"], b["holder"], b["topic"], b["kind"], b["domain"], b["polarity"], b["A_tag"], b["A_cat"],
-                {1: "+", -1: "−"}.get(b["A_dir"], ""), b["C_tag"], ", ".join(b["V"]), b["V_effect"], b["V_evidence"],
-                ", ".join(b["evidence"])] for b in boxes])
+              ["상자", "사람", "대상", "종류", "도메인", "전체 찬반", "트리거", "속성 의견 (범주 방향 · 감성 · 꼬리표 · C)", "V(Schwartz)", "V 효과", "V 근거", "근거 발화"],
+              [[b["id"], b["holder"], b["topic"], b["kind"], b["domain"], b["polarity"], b.get("trigger") or "",
+                " | ".join(f"{o['cat'] or '미배정'}{({1: '+', -1: '−'}.get(o['dir'], ''))} · {({1: '긍정', -1: '부정', 0: '중립'}[o['sentiment']])}"
+                           f" · {o['tag']}" + (f" · C {o['C_tag']}" if o['C_tag'] else "") for o in b["opinions"]),
+                ", ".join(b["V"]), b["V_effect"], b["V_evidence"], ", ".join(b["evidence"])] for b in boxes])
     cnt = Counter(v[0] for v in viol)
-    hard = {k: n for k, n in cnt.items() if k in ("N1", "N2", "N3", "N4", "N6", "N11")}   # 반드시 0이어야 하는 공리
+    hard = {k: n for k, n in cnt.items() if k in ("N1", "N2", "N3", "N4", "N6", "N11", "N13")}   # 반드시 0이어야 하는 공리
     lines = ["# 공리 검사", "", f"사람 {len(persons)} · 상자 {len(boxes)}", "", "| 공리 | 위반 수 |", "|---|---|"]
-    lines += [f"| {k} | {cnt.get(k, 0)} |" for k in ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "N12"]]
+    lines += [f"| {k} | {cnt.get(k, 0)} |" for k in ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "N12", "N13"]]
     lines += ["", "## 위반 예 (공리별 최대 5개)", ""]
     for k in sorted(cnt):
         lines += [f"- {k} {bid}: {msg}" for kk, bid, msg in viol if kk == k][:5]
