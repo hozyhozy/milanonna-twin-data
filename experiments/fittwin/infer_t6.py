@@ -43,6 +43,18 @@ import numpy as np
 from ftcommon import sym_sim, STANCE_SCORE, POL2STANCE
 from profiles import by_person, value_profile, cosine
 
+VARIANTS = [("쉐도우", "섀도"), ("섀도우", "섀도"), ("쉐도", "섀도"), ("아이섀도", "섀도"),   # 외래어 표기 변이·줄임말 (순서대로 바꿈)
+            ("파데", "파운데이션"), ("썬", "선"), ("BB크림", "비비크림")]
+
+
+def name_norm(s):
+    """이름 표기 통일: 띄어쓰기·끝의 '제품' 제거, 외래어 표기 변이를 한 표기로."""
+    s = (s or "").replace(" ", "")
+    for a, b in VARIANTS:
+        s = s.replace(a, b)
+    return s[:-2] if s.endswith("제품") and len(s) > 2 else s
+
+
 CONDS = ["MAJ", "O1", "O2-HB", "O2-simprior", "O2-HB-all", "O2-HB-Vsigned", "O2-HB-Vonly", "O2-HB-Aonly", "O2-HB-flat", "O2-HB-class", "O2-pol"]
 
 
@@ -127,9 +139,10 @@ class Twin:
         R = self.P["rel"]
         if domain != b["domain"]:                                                    # 다른 분야(맥락) → 무관
             return 0.0
-        if self.ts(topic, b["topic"]) >= self.P["tau_topic"]:
+        nm = self.P.get("name_norm", False)
+        if self.ts(topic, b["topic"]) >= self.P["tau_topic"] or (nm and name_norm(topic) and name_norm(topic) == name_norm(b["topic"])):
             return R["topic"]                                                        # 같은 분야 안 같은 대상
-        if self.ts(kind, b["kind"]) >= self.P["tau_kind"]:
+        if self.ts(kind, b["kind"]) >= self.P["tau_kind"] or (nm and name_norm(kind) and name_norm(kind) == name_norm(b["kind"])):
             return R["kind"]                                                         # 같은 분야 안 같은 종류
         return R["domain"]                                                           # 같은 분야의 다른 물건
 
@@ -176,8 +189,11 @@ class Twin:
             if r > 0:
                 cand.append((b, f, d, r))
         near = self.P["rel"]["kind"]                                                 # 같은 종류 이상 = 가까운 의견
-        if self.backoff and sum(r >= near for *_, r in cand) >= self.P.get("near_min", 3):
-            cand = [c for c in cand if c[3] >= near]                                 # 가까운 의견이 충분 → 먼 의견 뺌
+        nmin = self.P.get("near_min", 3)
+        if self.backoff and sum(r >= near for *_, r in cand) >= nmin:
+            own_near = sum(r >= near and b["holder"] == p for b, _, _, r in cand)
+            keep_own = self.P.get("keep_own", False) and own_near < nmin             # 남의 가까운 의견 때문에 본인 의견까지 빼지 않음
+            cand = [c for c in cand if c[3] >= near or (keep_own and c[0]["holder"] == p)]   # 가까운 의견이 충분 → 먼 의견 뺌
         for b, f, d, r in cand:
             w = r * (1.0 if b["holder"] == p else self.sim(p, b["holder"], dom))       # 반영 무게 = 관련도 × Sim
             wsum[f] += w
