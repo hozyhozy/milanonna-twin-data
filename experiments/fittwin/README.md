@@ -11,14 +11,16 @@
 | 덱 | 파일 | 하는 일 |
 |---|---|---|
 | 자료 준비 | `prep_anon.py` | 인터뷰 자료(data/anon 형식) → data/influencers. 날짜가 흐려서 자료의 split(Train/Holdout)을 그대로 씀 |
-| T1·T2 | `extract_stances.py` (`--split Train/Holdout`) | **확장 ASQP + V** (12/03): 입장(대상·도메인·종류·전체 찬반·트리거) 아래 **속성 의견 여러 개**(꼬리표·의견어·감성, C는 말했을 때만) + 가치 V. 구절은 원문 복사 제약. Holdout 추출은 정답용으로 따로 저장 |
+| T1·T2 | `extract_stances.py` (`--split Train/Dev/Holdout`) | **확장 ASQP + V** (12/03): 입장(대상·도메인·종류·전체 찬반·트리거) 아래 **속성 의견 여러 개**(꼬리표·의견어·감성, C는 말했을 때만) + 가치 V. 구절은 원문 복사 제약. Holdout 추출은 정답용으로 따로 저장 |
 | T3 | `codebook.py` | 도메인별 **속성 범주** 초안(LLM, 양극 척도, 반대말은 같은 범주의 −쪽) → 사람 검토 → `--apply` 로 v1 고정. 꼬리표가 적은 도메인은 **소분야(S-)**로 모아 그 도메인들만 씀. 공통 범주(G-)는 기본으로 만들지 않음 (`--common` 을 켤 때만 LLM 후보 → 사람 채택) |
 | T4 | `assign.py` | A 꼬리표 → 범주 + 방향(닫힌 배정). 맞는 범주가 없으면 대기열(queue.csv) |
 | T5 | `graph.py` | 입장 상자에 도메인·종류, 의견마다 범주·방향·감성. 공리 N2(의견 단위로 고침)·N8–N13 |
 | T6 | `infer_t6.py` · `eval_t6.py` | Stage 0 대상 계층 → Layer 1 같은 대상 짝의 속성 일치 + 가치 언급 분포(찬반 무관) → Layer 2 대상 계층 관련도(같은 분야 안에서만)로 속성 인식 모으기(숫자만; 같은 대상·종류 의견이 3개 이상이면 같은 분야의 다른 물건 의견은 뺌) → Layer 3 **계층 베이즈(HB) 취향 점수**(`hb_taste.py`, PyMC: 사람 간 퍼짐을 데이터에서 추정, Sim 안 씀) + 다속성 합산. 본인 평가 e = **의견 감성 × 방향** |
 | 사람 라벨링 | `forms.py` (+ `codebook.py`) | 양식 1–4 만들기와 채점 |
 | 한 번에 | `run_mid.py` | 위 순서대로 |
-| 프롬프트 기준선 | `baselines_t6.py` | eval_t6 와 같은 질의·정답으로 B1-RAG(가명+본인 발췌 k개) · B2-원문(가명+Train 원문 전체) · B0-인구(가명+인구통계 소개) · G3-실명(실명만). 결과 baselines_t6.md (O2-HB 와 짝지은 부트스트랩) |
+| 프롬프트 기준선 | `baselines_t6.py` | eval_t6 와 같은 질의·정답으로 B1-RAG(가명+본인 발췌 k개) · B2-원문(가명+Train 원문 전체) · B0-인구(가명+인구통계 소개) · G3-실명(실명만). 결과 baselines_t6.md (O2-HB 와 짝지은 부트스트랩). B1-RAG+분포 = RAG + 본인 Train 입장 분포 한 줄, `@k` 로 발췌 수. 새 호출부터 원시 응답·해석 성공·검색 발췌·완성 프롬프트(실명 조건 제외) 저장 |
+| 개발 구간 조정 | `sample_dev_t6.py` → `extract_stances.py --split Dev` → `tune_t6.py` · `baselines_t6.py --split Dev` | 개발 구간(2024-07~12) 입장으로 θ 를 조건마다 고름 (params_t6.json, eval_t6.py 가 읽음), 기준선 설정(k·분포 유무)도 같은 질의로 고름. Holdout 은 보지 않음 |
+| 검증 대시보드 | `explorer/build_explorer.py` (+ `explorer/explorer.html` 틀) | run 폴더를 읽기만 해서 HTML 한 파일로: 결과 재계산·대조, 데이터 흐름, LLM 프롬프트·원시 응답(LLM 캐시에서), O1·O2-HB 단계별 값(재계산해 저장된 U 와 대조), 사례 비교. 산출물은 run 폴더 explorer/ (로컬 전용, 실명 가림) |
 
 가중치 민감도: `eval_t6.py` 가 Layer 1 가중치 w_A = 0, 0.25, 0.5, 0.75, 1 의 O2-HB 결과를 고르지 않고 전부 표로 냄(`--w-grid`, `sens_w_t6.csv`). 인터뷰 자료에는 개발 구간이 없어 0.5/0.5 를 미리 정했기 때문.
 
