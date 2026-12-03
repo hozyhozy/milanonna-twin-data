@@ -9,7 +9,7 @@ python3 experiments/fittwin/forms.py --run mid --score-coding 4_코더1.xlsx,4_�
   1_코드북_검토.xlsx           (codebook.py)  범주마다 유지/수정/삭제/합치기 · 선행연구 대응         → codebook.py --apply
   2_Holdout_정답_확인.xlsx     T6 정답 확인: 이 대상에 대한 입장이 답에 있나 · 찬반 (모델 찬반은 숨김) → eval_t6.py --gold-check
   3_속성범주_배정_확인.xlsx    T4 배정 확인: 꼬리표마다 범주·방향을 사람이 고름 (모델 답은 숨김)      → --score-assign
-  4_추출_코딩.xlsx             T1–T2 추출 확인: 발화 원문만 보고 입장·A·C·V를 적음 (기존 coding.py 양식) → --score-coding
+  4_추출_코딩.xlsx             T1–T2 추출 확인: 발화 원문만 보고 확장 ASQP + V 를 적음 (입장 · 속성 의견 · V) → --score-coding
 모델 답은 양식에 넣지 않고 labeling/_key_*.json 에 따로 둔다 (사람이 모델 답에 끌려가지 않게).
 """
 import argparse, os, random
@@ -91,10 +91,11 @@ def form_assign(d, path, persons, n, seed):
     am = read_json(os.path.join(d, "assign.json"))["map"]
     graph = read_json(os.path.join(d, "graph.json"))
     seen, pool = set(), defaultdict(list)
-    for b in graph["boxes"]:
-        if b["holder"] in persons and b.get("A_tag") and (b["domain"], b["A_tag"]) not in seen:
-            seen.add((b["domain"], b["A_tag"]))
-            pool[b["holder"]].append(b)
+    for b in graph["boxes"]:                                                        # 속성 의견마다 (꼬리표가 겹치면 한 번)
+        for o in b.get("opinions") or []:
+            if b["holder"] in persons and (b["domain"], o["tag"]) not in seen:
+                seen.add((b["domain"], o["tag"]))
+                pool[b["holder"]].append({**b, "A_tag": o["tag"], "phrases": {"A": o.get("phrase")}})
     r = random.Random(seed)
     sample = []
     for p in sorted(pool):                                                         # 사람마다 같은 수
@@ -162,17 +163,147 @@ def score_assign(d, path):
         print(f"  자주 엇갈림: 사람 {a} ↔ 모델 {b} ({n}회)")
 
 
-# ---------------- 4) 추출 코딩 ----------------
-def model_by_utt(graph, book):
-    """graph 상자 → {발화 ID: [입장]} (A 는 속성 범주 이름, C 는 꼬리표 그대로 비교)."""
-    name = {c["id"]: c["name"] for cats in book["domains"].values() for c in cats}
+# ---------------- 4) 추출 코딩 (확장 ASQP + V) ----------------
+COLS4 = ["발화 ID", "사람", "질문", "발화 원문", "줄", "입장 번호", "대상", "전체 찬반", "의견어 (원문 그대로)",
+         "속성 범주", "방향", "감성", "결과 C (말했을 때만)", "가치 V (Schwartz)", "V 근거", "어려운 사례", "메모"]
+ROWS_PER_UTT = 5
+
+
+def form_coding(path, sample, book):
+    from openpyxl.worksheet.datavalidation import DataValidation
+    wb, F, B, HEAD, FILL, AL = _wb()
+    _guide(wb, [
+        "T1–T2 추출을 확인하는 양식입니다 (확장 ASQP + V). 모델 결과는 넣지 않았습니다 — 원문만 보고 적습니다.",
+        "한 줄 = 속성 의견 하나. 같은 입장의 의견이 여러 개면 '입장 번호'·'대상'·'전체 찬반'을 같게 적고 줄을 나눕니다.",
+        "  입장이 있는데 속성 의견이 없으면, 그 입장을 한 줄로 적고 의견 칸은 비웁니다. 입장이 없는 발화는 모두 비웁니다.",
+        "[대상] 찬반의 대상 (짧은 명사구) · [전체 찬반] 대상 전체에 대해 찬성 / 조건부 / 반대",
+        "[의견어] 대상의 성질을 말한 원문 구절을 그대로 복사 (예: 한철이라)",
+        "[속성 범주] '목록' 시트의 범주 중 하나. 맞는 것이 없으면 '없음'",
+        "[방향] 대상이 그 범주의 + 쪽 성질이면 +, − 쪽이면 − (예: 한철이라 → 지속성 −)",
+        "[감성] 본인이 그 성질을 좋게 보면 긍정, 나쁘게 보면 부정 (예: 한철이라 → 부정). 방향과 따로 적습니다.",
+        "[결과 C] 본인이 '그래서 나에게 무엇이 생기는지' 말했을 때만 짧게. 아니면 비움",
+        "[가치 V] Schwartz 칸 하나. 말하지 않았으면 비우고, 맥락상 분명하면 V 근거를 '추론'으로",
+        "다 채우면: python3 experiments/fittwin/forms.py --run <run> --score-coding 이 파일[,두 번째 코더 파일]",
+    ], F)
+    ex = _sheet(wb, "예시", COLS4, [
+        ["P01-001", "P01", "", "명품 가방은 디자인은 예쁜데 한철이라 안 들게 돼요.", 1, 1, "명품 가방", "반대", "디자인은 예쁜데",
+         "디자인", "+", "긍정", "", "", "", "입장 여러 개", ""],
+        ["P01-001", "P01", "", "", 2, 1, "명품 가방", "반대", "한철이라", "지속성", "−", "부정", "", "", "", "", ""]],
+        99, [10, 6, 16, 40, 5, 7, 14, 9, 22, 14, 6, 7, 16, 14, 9, 12, 16], F, B, HEAD, FILL, AL)
+    rows = []
+    for x in sample:
+        for k in range(1, ROWS_PER_UTT + 1):
+            rows.append([x["utt_id"], x["person"], x.get("question") or "", x["text"] if k == 1 else "", k])
+    ws = _sheet(wb, "코딩", COLS4, rows, 6, [10, 6, 20, 60, 5, 7, 14, 9, 22, 16, 6, 7, 16, 14, 9, 12, 16], F, B, HEAD, FILL, AL)
+    ws.freeze_panes = "F2"
+    lst = wb.create_sheet("목록")
+    cats = ["없음"] + [f"{c['id']} {c['name']}" for cats_ in book["domains"].values() for c in cats_]
+    cols = {"A": cats, "B": list(SCHWARTZ), "C": ["찬성", "조건부", "반대"], "D": ["직접 진술", "추론"], "E": CD.HARD[1:]}
+    for col, vals in cols.items():
+        for i, v in enumerate(vals, 1):
+            lst[f"{col}{i}"] = v
+    n = len(rows) + 1
+    for src, k, tgt in [("A", len(cats), "J"), ("B", len(SCHWARTZ), "N"), ("C", 3, "H"), ("D", 2, "O"), ("E", len(CD.HARD) - 1, "P")]:
+        dv = DataValidation(type="list", formula1=f"='목록'!${src}$1:${src}${k}", allow_blank=True)
+        ws.add_data_validation(dv); dv.add(f"{tgt}2:{tgt}{n}")
+    _dv(ws, ["+", "−"], f"K2:K{n}")
+    _dv(ws, ["긍정", "부정", "중립"], f"L2:L{n}")
+    wb.save(path)
+
+
+def read_coding(path):
+    """채운 양식 → {발화 ID: [입장 {topic, pol, ops: [(범주, 방향, 감성)], V}]}, {발화 ID: 어려운 사례}."""
+    import pandas as pd
+    s_ = lambda v: "" if v is None or (isinstance(v, float) and v != v) else str(v).strip()
+    df = pd.read_excel(path, sheet_name="코딩", dtype=str)
+    out, hard, idx = defaultdict(list), {}, {}
+    for _, r in df.iterrows():
+        u, k, topic = s_(r.get("발화 ID")), s_(r.get("입장 번호")) or "1", s_(r.get("대상"))
+        if s_(r.get("어려운 사례")):
+            hard[u] = s_(r.get("어려운 사례"))
+        if not u or not topic:
+            continue
+        key = (u, k)
+        if key not in idx:
+            idx[key] = {"topic": topic, "pol": s_(r.get("전체 찬반")), "ops": [], "V": s_(r.get("가치 V (Schwartz)"))}
+            out[u].append(idx[key])
+        cat = s_(r.get("속성 범주"))
+        if cat and cat != "없음":
+            idx[key]["ops"].append((cat.split()[0], -1 if s_(r.get("방향")) in ("−", "-") else 1,
+                                    {"긍정": 1, "부정": -1}.get(s_(r.get("감성")), 0)))
+        if s_(r.get("가치 V (Schwartz)")):
+            idx[key]["V"] = s_(r.get("가치 V (Schwartz)"))
+    return out, hard
+
+
+def model_coding(graph, utts):
+    """graph 상자 → 같은 형식 (발화 ID 기준)."""
     out = defaultdict(list)
     for b in graph["boxes"]:
         for u in b["evidence"]:
-            out[u].append({"topic": b["topic"], "polarity": b["polarity"] or "", "A_tag": b["A_tag"] or "",
-                           "A": name.get(b.get("A_cat"), ""), "C_tag": b["C_tag"] or "", "C": b["C_tag"] or "",
-                           "V": (b["V"] or [""])[0]})
+            if u in utts:
+                out[u].append({"topic": b["topic"], "pol": b["polarity"] or "",
+                               "ops": [(o["cat"], o["dir"], o["sentiment"]) for o in b.get("opinions") or [] if o["cat"]],
+                               "V": (b["V"] or [""])[0]})
     return out
+
+
+def _jac(a, b):
+    g = lambda t: {t[i:i + 2] for i in range(len(t) - 1)} or {t}
+    A, B_ = g(a.replace(" ", "")), g(b.replace(" ", ""))
+    return len(A & B_) / len(A | B_) if A | B_ else 0.0
+
+
+def compare(model, gold, utts):
+    """입장 F1 · 전체 찬반 정확도 · 의견 F1 (범주 / 범주+방향 / 범주+방향+감성) · V 일치."""
+    from collections import Counter as C_
+    tp = fp = fn = 0
+    pol_ok, pol_n, v_ok, v_n, pols = 0, 0, 0, 0, ([], [])
+    op = {k: [0, 0, 0] for k in ("범주", "범주+방향", "범주+방향+감성")}           # tp, 모델 수, 정답 수
+    proj = {"범주": lambda o: o[0], "범주+방향": lambda o: o[:2], "범주+방향+감성": lambda o: o}
+    for u in utts:
+        m, g = list(model.get(u, [])), list(gold.get(u, []))
+        used = set()
+        for gs in g:
+            best, bj = None, 0.3
+            for i, ms in enumerate(m):
+                j = _jac(gs["topic"], ms["topic"])
+                if i not in used and j >= bj:
+                    best, bj = i, j
+            mo = m[best]["ops"] if best is not None else []
+            for k, f in proj.items():
+                a, b_ = C_(f(o) for o in mo), C_(f(o) for o in gs["ops"])
+                op[k][0] += sum((a & b_).values()); op[k][1] += sum(a.values()); op[k][2] += sum(b_.values())
+            if best is None:
+                fn += 1
+                continue
+            used.add(best); tp += 1
+            pol_n += 1; pol_ok += m[best]["pol"] == gs["pol"]; pols[0].append(m[best]["pol"]); pols[1].append(gs["pol"])
+            if gs["V"]:
+                v_n += 1; v_ok += m[best]["V"] == gs["V"]
+        for i, ms in enumerate(m):
+            if i not in used:
+                fp += 1
+                for k, f in proj.items():
+                    op[k][1] += len(ms["ops"])
+    f1 = lambda t, pm, pg: (2 * t / (pm + pg)) if pm + pg else 0.0
+    return {"입장 F1": f1(tp, tp + fp, tp + fn), "입장 P": tp / (tp + fp) if tp + fp else 0.0, "입장 R": tp / (tp + fn) if tp + fn else 0.0,
+            "전체 찬반 정확도": pol_ok / pol_n if pol_n else 0.0, "찬반 κ": CD.cohen_kappa(*pols) if pols[0] else 0.0,
+            **{f"의견 F1 ({k})": f1(*v) for k, v in op.items()}, "V 일치": v_ok / v_n if v_n else 0.0, "발화": len(utts)}
+
+
+def score_coding(d, files):
+    graph = read_json(os.path.join(d, "graph.json"))
+    utts = set(read_json(os.path.join(d, "labeling", "_key_coding_sample.json")))
+    forms = [read_coding(f) for f in files]
+    gold, hard = forms[0]
+    show = lambda r: " · ".join(f"{k} {v:.3f}" if isinstance(v, float) else f"{k} {v}" for k, v in r.items())
+    print("모델 vs 코더1 — " + show(compare(model_coding(graph, utts), gold, sorted(utts))))
+    hu = sorted(u for u in utts if u in hard)
+    if hu:
+        print(f"  어려운 사례 {len(hu)}발화만 — " + show(compare(model_coding(graph, utts), gold, hu)))
+    if len(forms) >= 2:
+        print("코더2 vs 코더1 (코더 간 일치) — " + show(compare(forms[1][0], gold, sorted(utts))))
 
 
 def main():
@@ -193,20 +324,8 @@ def main():
     from assign import load_book
     book, _ = load_book(d)
     graph = read_json(os.path.join(d, "graph.json"))
-    if a.score_coding:                                                             # 추출 정확도 (+ 코더 간 κ)
-        files = [f.strip() for f in a.score_coding.split(",") if f.strip()]
-        forms = [CD.read_form(f) for f in files]
-        gold, hard = forms[0]
-        for ss in gold.values():                                                   # C 는 범주가 없어 꼬리표끼리 비교 (엄격)
-            for g in ss:
-                g["C"] = g["C_tag"]
-        res = CD.score(model_by_utt(graph, book), gold, hard, sorted(gold))
-        print(f"추출 — 발화 {res['utts']}: 입장 P {res['P']:.3f} R {res['R']:.3f} F1 {res['F1']:.3f} · "
-              f"칸별 정확도 " + ", ".join(f"{k} {v:.3f}" for k, v in res["slot_acc"].items()) + " (A = 속성 범주 이름, C = 꼬리표 글자 비교)")
-        if len(forms) >= 2:
-            ag = CD.coder_agreement(forms[0][0], forms[1][0])
-            print(f"코더 간: 입장 F1 {ag['stance_F1']:.3f} · κ " + ", ".join(f"{k} {v:.2f}" for k, v in ag["kappa"].items()))
-        return
+    if a.score_coding:                                                             # 추출 정확도 (+ 코더 간 일치)
+        return score_coding(d, [f.strip() for f in a.score_coding.split(",") if f.strip()])
     persons = {x.strip() for x in a.persons.split(",") if x.strip()} or {b["holder"] for b in graph["boxes"]}
     classes, amap = load_maps(d)
     n2 = form_gold(d, os.path.join(lab, "2_Holdout_정답_확인.xlsx"), persons, classes, amap)
@@ -214,10 +333,9 @@ def main():
     recs = [r for r in read_jsonl(os.path.join(d, "extract.jsonl")) if r["person"] in persons]
     sample = CD.sample_utterances(recs, a.per_person, a.seed)
     write_json(os.path.join(lab, "_key_coding_sample.json"), [r["utt_id"] for r in sample])
-    names = [c["name"] for cats in book["domains"].values() for c in cats]
-    CD.write_blind_form(os.path.join(lab, "4_추출_코딩.xlsx"), sample, names, [], list(SCHWARTZ))
+    form_coding(os.path.join(lab, "4_추출_코딩.xlsx"), sample, book)
     print(f"양식: 2_Holdout_정답_확인 {n2}줄 · 3_속성범주_배정_확인 {n3}줄 · 4_추출_코딩 {len(sample)}발화 → {lab}\n"
-          f"(1_코드북_검토.xlsx 는 codebook.py 가 만듦. 4번 양식의 'A 클래스' 칸에는 속성 범주 이름을 고릅니다.)")
+          f"(1_코드북_검토.xlsx 는 codebook.py 가 만듦)")
 
 
 if __name__ == "__main__":
