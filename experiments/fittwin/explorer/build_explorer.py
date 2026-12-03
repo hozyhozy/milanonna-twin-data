@@ -408,10 +408,22 @@ def main():
         def lk(dom, t):
             return amap_all.get(dom, {}).get(t) or rasg.get("gold", {}).get(dom, {}).get(t) or rasg.get("reason", {}).get(dom, {}).get(t) or {}
         qdom = {q["id"]: q["domain"] for q in queries}
+        rpar = read_json(os.path.join(d, "reason_params.json")) if os.path.exists(os.path.join(d, "reason_params.json")) else {}
+        keep = {f"{c}@{v['value']}": c for c, v in rpar.items() if isinstance(v, dict) and c.endswith("-문장")}   # 온톨로지 문장: 고른 k 만
+        vb = {}
+        if os.path.exists(os.path.join(d, "reason_verbal.jsonl")):
+            for x in read_jsonl(os.path.join(d, "reason_verbal.jsonl")):
+                if x["cond"] in keep and x["mention_id"] in qdom:
+                    vb[(keep[x["cond"]], x["mention_id"])] = x["user"].split("[근거 — 중요한 순서]\n")[-1].split("\n\n")[0]
         rex = defaultdict(dict)
         for x in read_jsonl(os.path.join(d, "reason_extract.jsonl")):
+            if x["mention_id"] not in qdom:                                          # Holdout 질의만 (개발 구간 문장은 k 고르기용)
+                continue
+            if "@" in x["cond"] and x["cond"] not in keep:
+                continue
+            cond = keep.get(x["cond"], x["cond"])
             dom = qdom.get(x["mention_id"], "")
-            rex[x["mention_id"]][x["cond"]] = {"reason": x["reason"], "ops": [
+            rex[x["mention_id"]][cond] = {"reason": x["reason"], "given": vb.get((cond, x["mention_id"])), "ops": [
                 {"tag": o.get("tag"), "phrase": o.get("phrase"), "sentiment": o.get("sentiment"),
                  "cat": lk(dom, o.get("tag")).get("cat"), "dir": lk(dom, o.get("tag")).get("dir")}
                 for st in x["ext"].get("stances") or [] for o in st.get("opinions") or [] if o.get("tag")]}
@@ -422,7 +434,7 @@ def main():
                                  for o in qq.get("opinions") or []]
         reason = {"md": read_text("reason_t6.md"), "rows": read_csv("reason_t6_rows.csv"), "ext": rex, "gold_ops": gold_ops,
                   "params": read_json(os.path.join(d, "reason_params.json")) if os.path.exists(os.path.join(d, "reason_params.json")) else None,
-                  "files": [finfo(os.path.join(d, f)) for f in ["reason_t6.md", "reason_t6_rows.csv", "reason_extract.jsonl", "reason_assign.json", "reason_params.json", "labeling/5_이유평가_확인.xlsx"]]}
+                  "files": [finfo(os.path.join(d, f)) for f in ["reason_t6.md", "reason_t6_rows.csv", "reason_extract.jsonl", "reason_assign.json", "reason_params.json", "reason_verbal.jsonl", "labeling/5_이유평가_확인.xlsx", "labeling/6_온톨로지문장_확인.xlsx"]]}
 
     # ---------- 데이터 흐름 ----------
     ext_train = read_jsonl(os.path.join(d, "extract.jsonl"))

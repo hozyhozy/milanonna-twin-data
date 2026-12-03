@@ -401,7 +401,8 @@ function tab7() {
       <div class="muted">F1 = 2 × 겹친 범주 수 ÷ (낸 범주 수 + 정답 범주 수)</div></div>`;
     for (const c of conds.filter(c => (R.ext[id] || {})[c])) {
       const e = R.ext[id][c];
-      h += `<div class="stage"><div class="t">${c} — 이유 문장 → 특성 뽑기 → 범주 배정 ${tag("cache", "추출·배정 LLM 호출은 캐시에 남음")}</div>
+      h += `<div class="stage"><div class="t">${c} — ${e.given ? "근거 → 이유 문장" : "이유 문장"} → 특성 뽑기 → 범주 배정 ${tag("cache", "추출·배정 LLM 호출은 캐시에 남음")}</div>
+        ${e.given ? `<div class="muted">LLM 에 넘겨준 근거 (결론 ${esc((D.preds[c.replace("-문장", "")] || {})[id]?.pred || "")}, 범주 이름은 주지 않음)</div><pre class="code" style="max-height:90px">${esc(e.given)}</pre><div class="muted">만들어진 이유 문장</div>` : ""}
         <pre class="code" style="max-height:90px">${esc(e.reason)}</pre>
         <table><tr><th>뽑힌 의견 꼬리표</th><th>구절</th><th>감성</th><th>배정 범주 (방향)</th></tr>${e.ops.map(o => `<tr><td>${esc(o.tag)}</td><td class="muted">${esc(o.phrase || "")}</td><td>${esc(o.sentiment || "")}</td><td>${cat(o.cat)} ${dir(o.dir)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">뽑힌 의견 없음</td></tr>`}</table></div>`;
     }
