@@ -22,11 +22,20 @@ python3 experiments/fittwin/codebook.py --run mid --apply 검토.xlsx      # 사
      검토 전에는 assign.py 가 초안(codebook_draft.json)을 쓰되 공통 후보는 빼고, 결과에 '검토 전'으로 표시한다.
 모의 모드(MOCK_LLM=1)는 모의 자료의 잠재 특징이 모든 도메인에 같이 쓰이므로 내부적으로 공통 묶음 하나로 둔다 (모의 점검용).
 
+v3 (12/04): 결과(C) 코드북 — --slot C
+  python3 experiments/fittwin/codebook.py --run mid --slot C                 # 결과 꼬리표로 결과 범주 초안 + 검토 양식
+  python3 experiments/fittwin/codebook.py --run mid --slot C --apply 검토.xlsx
+  - C 는 분야를 넘어 같은 말이 나오므로("날씬해 보인다": 패션·뷰티) 분야를 나누지 않고 한 묶음('결과', ID C-01…)으로 만든다.
+  - 결과 범주도 양극 척도다 (예: 체형 인상 + 날씬해 보인다 / − 뚱뚱해 보인다). 반대말은 같은 범주의 −쪽 (공리 N11).
+  - 단계는 'A 바로 위 한 단계의 결과'(기능적 결과)로 맞춘다 — 같은 결과가 단계 차이로 두 범주로 갈라지지 않게
+    (Kilwinger & van Dam, 2021: 묶는 수준을 일관되게 정하고 보고).
+
 출력: codebook_draft.json, labeling/1_코드북_검토.xlsx, (--apply 후) codebook.json
+      --slot C: codebook_c_draft.json, labeling/1b_결과코드북_검토.xlsx, (--apply 후) codebook_c.json
 """
 import argparse, os
 from collections import defaultdict
-from ftcommon import (run_dir, read_jsonl, read_json, write_json, get_llm, parse_json, data_dir, DOMAINS, COMMON, SMALL)
+from ftcommon import (run_dir, read_jsonl, read_json, write_json, get_llm, parse_json, data_dir, DOMAINS, COMMON, SMALL, C_GROUP)
 
 SYSTEM = ("너는 소비자 연구의 코드북을 만드는 연구자다. 수단–목적 사슬에서 특징(A)은 '대상이 어떤 것이라고 보는가', "
           "즉 대상의 성질이다. 평가어(좋다·별로다·아쉽다), 본인에게 생기는 결과, 가치는 특징이 아니다. JSON으로만 답한다.")
@@ -53,6 +62,56 @@ COMMON_USER = """아래는 도메인별 속성 범주 초안이다 (도메인 ·
 2. 공통 범주도 양극 척도다 (+ 쪽 / − 쪽). 이름은 2–6자의 일반 명사.
 3. examples 에는 이 공통 범주와 겹치는 도메인 범주를 "도메인: 이름" 꼴로 적는다.
 JSON: {{"categories": [{{"name": "이름", "definition": "한 줄 정의", "plus": "+ 쪽 뜻", "minus": "− 쪽 뜻", "examples": ["패션: 가격대", "..."]}}]}}"""
+
+
+SYSTEM_C = ("너는 소비자 연구의 코드북을 만드는 연구자다. 수단–목적 사슬에서 결과(C)는 '그 성질 때문에 쓰는 사람에게 "
+            "생기는 일'이다(피부·몸·생활의 변화, 남에게 보이는 모습). 제품의 성질(A), 평가어(좋다·아쉽다), 가치 이름은 "
+            "결과가 아니다. JSON으로만 답한다.")
+USER_C = """아래는 여러 사람의 발화에서 뽑은 결과(C) 꼬리표다 (꼬리표 · 사용 횟수 · 사람 수 · 예). 분야를 가리지 않고 모았다.
+{items}
+
+이 꼬리표들을 묶을 '결과 범주'를 {lo}–{hi}개 만들어라.
+규칙
+1. 범주 하나는 쓰는 사람에게 생기는 일 하나를 재는 양극 척도다. 반대말은 같은 범주의 + 쪽과 − 쪽에 둔다.
+   예: 체형 인상 (+ 날씬해 보인다 / − 뚱뚱해 보인다), 피부 부담 (+ 피부가 편하다 / − 피부가 자극받는다).
+2. 이름은 2–6자의 일반 명사로, 여러 분야(뷰티·패션·리빙 …)에 함께 쓸 수 있게 짓는다.
+3. 단계를 맞춘다: 성질 바로 위 한 단계의 결과만 범주로 만든다. "자신감이 생긴다"처럼 더 먼 결과나 가치는 만들지 않는다.
+4. 범주끼리 겹치지 않게 한다. 제품의 성질·평가어·가치는 범주로 만들지 않는다. 억지로 넣지 않는다.
+JSON: {{"categories": [{{"name": "이름", "definition": "한 줄 정의", "plus": "+ 쪽 뜻", "minus": "− 쪽 뜻", "examples": ["꼬리표", "..."]}}]}}"""
+
+
+def collect_c(recs):
+    """결과(C) 꼬리표 → {n 사용 횟수, persons 쓴 사람, ex 예}. 분야를 나누지 않는다 (v3)."""
+    out = defaultdict(lambda: {"n": 0, "persons": set(), "ex": []})
+    for r in recs:
+        for s in r["ext"]["stances"]:
+            for o in s.get("opinions") or []:                              # 의견마다 결과는 0–1개
+                c = o.get("consequence")
+                if not c or not c.get("tag"):
+                    continue
+                t = out[c["tag"]]
+                t["n"] += 1
+                t["persons"].add(r["person"])
+                if not t["ex"]:                                            # 예 하나만 (프롬프트 길이)
+                    t["ex"].append(f"{s['topic']} · {o['tag']}: {(c.get('phrase') or '')[:30]}")
+    return out
+
+
+def draft_llm_c(llm, tags):
+    """결과 범주 초안 (LLM). 많이 쓴 결과 꼬리표 200개까지만 보여 준다."""
+    items = sorted(tags.items(), key=lambda t: (-t[1]["n"], t[0]))[:200]
+    lines = "\n".join(f"- {t} · {v['n']}회 · {len(v['persons'])}명 · {v['ex'][0] if v['ex'] else ''}" for t, v in items)
+    hi = min(25, max(5, len(tags) // 6))                                   # 결과는 분야 공통이라 상한을 조금 크게
+    text, _ = llm.chat(system=SYSTEM_C, user=USER_C.format(items=lines, lo=4, hi=hi),
+                       temperature=0, max_tokens=3000, seed=0, json_mode=True)
+    return [c for c in ((parse_json(text) or {}).get("categories") or []) if isinstance(c, dict) and c.get("name")]
+
+
+def draft_mock_c(syn_c):
+    """모의 모드: 모의 자료의 결과 표현 → 잠재 결과 이름(_mock_c_synonyms.json 의 값)을 결과 범주로."""
+    names = sorted({v.lstrip("!") for v in syn_c.values()})
+    return [{"name": f, "definition": "(모의)", "plus": f, "minus": f"{f}의 반대",
+             "examples": [k for k, v in syn_c.items() if v.lstrip("!") == f][:3]} for f in names]
 
 
 def collect(recs):
@@ -95,6 +154,8 @@ def dom_code(dom):
         return "G"
     if dom == SMALL:
         return "S"
+    if dom == C_GROUP:                                                     # v3 결과 코드북
+        return "C"
     return f"D{DOMAINS.index(dom) + 1:02d}" if dom in DOMAINS else "D99"
 
 
@@ -241,8 +302,11 @@ def main():
     ap.add_argument("--apply", default="", help="사람이 채운 1_코드북_검토.xlsx → codebook.json (v1 고정)")
     ap.add_argument("--common", action="store_true",
                     help="(선택) 여러 도메인에 되풀이되는 공통 범주 후보(G-)를 LLM이 제안. 기본은 끔 (12/03: 도메인별로만)")
+    ap.add_argument("--slot", default="A", choices=["A", "C"], help="A = 속성 범주 (분야별, 기본) / C = 결과 범주 (분야 공통, v3)")
     a = ap.parse_args()
     d = run_dir(a.run)
+    if a.slot == "C":                                                      # v3: 결과 코드북은 따로
+        return main_c(a, d)
     draft_p = os.path.join(d, "codebook_draft.json")
     if a.apply:                                                            # 4) 검토 반영
         book = apply_review(a.apply, read_json(draft_p))
@@ -277,6 +341,37 @@ def main():
     if draft["small_domains"]:
         print("소분야로 모은 도메인: " + ", ".join(draft["small_domains"]))
     print(f"→ {draft_p}\n사람 검토 양식: {form}")
+
+
+def main_c(a, d):
+    """결과(C) 코드북: 초안(LLM) → 사람 검토 양식 → --apply 로 codebook_c.json (v1 고정)."""
+    draft_p = os.path.join(d, "codebook_c_draft.json")
+    if a.apply:                                                            # 검토 반영
+        book = apply_review(a.apply, read_json(draft_p))
+        write_json(os.path.join(d, "codebook_c.json"), book)
+        n = sum(len(v) for v in book["domains"].values())
+        print(f"결과 코드북 v1 고정: 범주 {n}개 → codebook_c.json. assign.py --slot C 를 다시 실행하세요.")
+        return
+    recs = read_jsonl(os.path.join(d, "extract.jsonl"))                   # Train 추출만 (MR7)
+    if not recs:
+        raise SystemExit("extract.jsonl 이 없습니다. extract_stances.py 를 먼저 실행하세요.")
+    tags = collect_c(recs)
+    if not tags:
+        raise SystemExit("결과(C) 꼬리표가 없습니다. 추출 지시문 v2(C 추론)로 다시 추출했는지 확인하세요.")
+    llm = get_llm("tagger")
+    if llm is None:                                                        # 모의 모드
+        syn_c = read_json(os.path.join(data_dir(a.run, a.data), "_mock_c_synonyms.json"))
+        cats = draft_mock_c(syn_c)
+    else:
+        cats = draft_llm_c(llm, tags)
+    draft = {"version": "draft", "reviewed": False, "slot": "C",
+             "domains": {C_GROUP: [{"id": f"C-{i + 1:02d}", **c} for i, c in enumerate(cats)]}, "small_domains": []}
+    write_json(draft_p, draft)
+    os.makedirs(os.path.join(d, "labeling"), exist_ok=True)
+    form = os.path.join(d, "labeling", "1b_결과코드북_검토.xlsx")
+    write_review_form(form, draft)
+    print(f"결과 범주 초안 {len(cats)}개 (결과 꼬리표 {len(tags)}개에서) — " + ", ".join(c["name"] for c in cats))
+    print(f"→ {draft_p}\n사람 검토 양식: {form} (읽는 법의 '속성 범주'를 '결과 범주'로 읽으면 됩니다)")
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ import argparse, os, random
 from collections import Counter, defaultdict
 from ftcommon import run_dir, read_jsonl, read_json, write_json, POL2STANCE
 from graph import build, load_maps
-from common import SCHWARTZ
+from ftcommon import SCHWARTZ19 as SCHWARTZ                     # v3: 코딩 양식의 가치 목록도 19칸
 import coding as CD
 
 GUIDE_FONT = ("Arial", 10)
