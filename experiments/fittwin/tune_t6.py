@@ -21,11 +21,11 @@ from collections import defaultdict
 import numpy as np
 from ftcommon import run_dir, read_json, write_jsonl, write_csv, T6_PARAMS, STANCES
 from graph import load_maps
-from infer_t6 import Twin, TextSim, majority
+from infer_t6 import TextSim, majority, make_twins, V3_CONDS
 from eval_t6 import make_queries
 from metrics import summarize
 
-CONDS = ["O1", "O2-HB", "O2-HB-all"]
+CONDS = ["O1", "O2-HB", "O2-HB-all"] + V3_CONDS                              # v3 조건도 각자 θ 를 고른다 (12/04)
 
 
 def cut(U, th):
@@ -53,8 +53,7 @@ def main():
     gold = {q["id"]: q["gold"] for q in qs}
 
     ts = TextSim([x for b in boxes + qs for x in (b["topic"], b["kind"])])
-    twins = {"cat": Twin(boxes, P, ts, "cat", hb_opts=hbo), "all": Twin(boxes, P, ts, "cat", hb_opts=hbo, backoff=False)}
-    which = {"O1": "cat", "O2-HB": "cat", "O2-HB-all": "all"}
+    twins = make_twins(boxes, P, ts, hbo, CONDS)                                # 조건 → 계산기 (eval_t6.py 와 같은 설정)
     own_topics = defaultdict(list)
     for b in boxes:
         own_topics[b["holder"]].append((b["topic"], b["domain"]))
@@ -62,7 +61,7 @@ def main():
     for q in qs:
         q["seen"] = any(ts(q["topic"], t) >= P["tau_topic"] and dm == q["domain"] for t, dm in own_topics[q["holder"]])
         for c in CONDS:
-            r = twins[which[c]].predict(q["holder"], q["topic"], q["kind"], q["domain"], c)
+            r = twins[c].predict(q["holder"], q["topic"], q["kind"], q["domain"], c)
             raw[c].append({"cond": c, "mention_id": q["id"], "person": q["holder"], **r})
 
     grid = sorted({float(x) for x in a.grid.split(",") if x.strip()} | {P["theta"]})
