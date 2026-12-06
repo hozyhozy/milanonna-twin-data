@@ -26,8 +26,9 @@ CACHE = os.path.join(ROOT, "experiments", ".cache")
 MASK = "[실명 가림]"
 
 LLM_CONDS_ORDER = ["B0-인구", "B1-RAG", "B1-RAG+분포", "B2-원문", "G3-실명"]
-CALC_CONDS_ORDER = ["MAJ", "O1", "O2-HB"]
-EXTRA_CONDS = ["O2-simprior", "O2-HB-all", "O2-HB-Vsigned", "O2-HB-Vonly", "O2-HB-Aonly", "O2-HB-flat", "O2-pol"]
+CALC_CONDS_ORDER = ["MAJ", "O1", "O2-HB", "O3"]
+EXTRA_CONDS = ["O2-simprior", "O2-HB-all", "O2-HB-Vsigned", "O2-HB-Vonly", "O2-HB-Aonly", "O2-HB-flat", "O2-pol",
+               "O3-noV", "O3-noC", "O3-noAC", "O3-L3mu", "O3-V4"]                    # v3 (12/04) 제거 실험
 
 # 요청서 v2 의 '보고된 결과' 표 (12/03 PR #10 반영 전 코드, run mid_yt) — 그대로 옮김
 REPORTED_V2 = {
@@ -108,6 +109,7 @@ def main():
     ap.add_argument("--demo", default="", help="B0-인구 소개 JSON (baselines_t6.py --demo 와 같은 파일)")
     ap.add_argument("--old-run", default="", help="요청서 v2 보고 표를 만든 이전 run (대조용)")
     ap.add_argument("--rag-cond", default="", help="Holdout 에 쓴 B1-RAG+분포 조건 이름 (예: B1-RAG+분포@16). 비우면 예측 파일에서 찾음")
+    ap.add_argument("--ref", default="O2-HB", help="비교 기준 조건 (기준 − 각 조건 부트스트랩). 12/07: 주 조건 O3 run 이면 --ref O3")
     ap.add_argument("--skip-recompute", action="store_true", help="O1·O2-HB 재계산(HB 적합 약 1분) 건너뛰기")
     a = ap.parse_args()
     d = run_dir(a.run)
@@ -180,7 +182,10 @@ def main():
             pred_files.setdefault(x["cond"], rel(p))
     rag2 = a.rag_cond or next((c for c in preds if c.startswith("B1-RAG+분포")), "")
     llm_conds = [c for c in ["B0-인구", "B1-RAG", rag2, "B2-원문", "G3-실명"] if c and c in preds]
-    main_conds = ["MAJ"] + llm_conds + ["O1", "O2-HB"]
+    main_conds = ["MAJ"] + llm_conds + [c for c in ["O1", "O2-HB", "O3"] if c in preds]
+    if a.ref not in preds:
+        raise SystemExit(f"--ref {a.ref} 의 예측이 없습니다")
+    meta["ref"] = a.ref
     extra = [c for c in EXTRA_CONDS if c in preds]
     all_conds = main_conds + extra
 
@@ -193,7 +198,7 @@ def main():
     for c in all_conds:
         rs = rows_of(c)
         s = summarize(rs, gold)
-        bt = None if c == "O2-HB" else paired_bootstrap(rows_of("O2-HB"), rs, gold)
+        bt = None if c == a.ref else paired_bootstrap(rows_of(a.ref), rs, gold)
         metrics[c] = {
             "n": s["n"], "n_expected": len(qids), "macro_f1": s["macro_f1_all"], "acc": s["acc_all"], "coverage": s["coverage"],
             "dist": [sum(r["pred"] == k for r in rs) for k in STANCES], "prf": prf(rs, gold), "confusion": confusion(rs, gold),
@@ -305,7 +310,8 @@ def main():
             cp = os.path.join(CACHE, h + ".json")
             rec = {"hash": h, "cache": rel(cp), "cached": os.path.exists(cp), "user": user}
             if rec["cached"]:
-                cj = json.load(open(cp, encoding="utf-8"))
+                # 동시에 같은 캐시 파일을 쓴 경우 뒤에 찌꺼기가 붙을 수 있어 앞의 JSON 하나만 읽는다
+                cj = json.JSONDecoder().raw_decode(open(cp, encoding="utf-8").read())[0]
                 sys_text = cj["body"]["messages"][0]["content"]
                 rec.update({"raw": cj["text"], "model": cj["meta"].get("model"), "tokens_in": cj["meta"].get("tokens_in"),
                             "tokens_out": cj["meta"].get("tokens_out"), "ts": cj["meta"].get("ts"),
@@ -478,7 +484,7 @@ def main():
     }
 
     data = mask({
-        "meta": meta, "conds": {"main": main_conds, "llm": llm_conds, "calc": ["MAJ", "O1", "O2-HB"], "extra": extra},
+        "meta": meta, "conds": {"main": main_conds, "llm": llm_conds, "calc": [c for c in CALC_CONDS_ORDER if c in preds], "extra": extra},
         "stances": STANCES, "queries": queries, "gold_dist": [sum(g == k for g in gold.values()) for k in STANCES],
         "preds": {c: {i: {k: v for k, v in preds[c][i].items() if k not in ("cond", "mention_id", "system")} for i in qids if i in preds[c]} for c in all_conds},
         "metrics": metrics, "by_person": by_person, "old": old, "calls": calls, "systems": systems,
