@@ -156,21 +156,22 @@ function goCase(id) { closeDrawer(); show("t5"); $("#t5q").value = id; renderCas
 function tab1() {
   const M = D.metrics, n = D.queries.length;
   const conds = D.conds.main;
+  const REF = D.meta.ref || "O2-HB";
   const row = c => { const m = M[c];
     const bt = m.boot ? `${sgn(m.boot[0])} [${sgn(m.boot[1])}, ${sgn(m.boot[2])}]` : "—";
-    const sig = m.boot ? (m.boot[1] > 0 ? ` <span class="ok">O2-HB 우세</span>` : m.boot[2] < 0 ? ` <span class="bad">이 조건 우세</span>` : "") : "";
+    const sig = m.boot ? (m.boot[1] > 0 ? ` <span class="ok">${REF} 우세</span>` : m.boot[2] < 0 ? ` <span class="bad">이 조건 우세</span>` : "") : "";
     const chk = m.match_run_md == null ? `<span class="muted">대조할 표 없음</span>` : m.match_run_md ? `<span class="ok">✓</span>` : `<span class="bad">✗ (${f3(m.run_md.f1)} / ${f3(m.run_md.acc)})</span>`;
     return `<tr class="${conds.includes(c) ? "main" : ""}"><td>${c}</td><td>${m.kind}</td><td class="num">${m.n}${m.n === n ? "" : ` <span class="bad">≠ ${n}</span>`}</td>
       <td class="num">${f3(m.macro_f1)}</td><td class="num">${f3(m.acc)}</td><td class="num">${m.dist.join("/")}</td><td>${bt}${sig}</td>
       <td class="num">${f3(m.unseen.macro_f1)}</td><td class="num">${m.theta ?? "–"}</td><td>${chk}</td></tr>`; };
-  CSVS.results = () => [["조건","종류","n","macro-F1","정확도","예측 지지/조건부/거절","O2-HB−조건","95% 하한","95% 상한","처음 보는 대상 macro-F1","θ"]]
+  CSVS.results = () => [["조건","종류","n","macro-F1","정확도","예측 지지/조건부/거절",`${REF}−조건`,"95% 하한","95% 상한","처음 보는 대상 macro-F1","θ"]]
     .concat(allConds().map(c => { const m = M[c]; return [c, m.kind, m.n, m.macro_f1.toFixed(4), m.acc.toFixed(4), m.dist.join("/"), m.boot ? m.boot[0].toFixed(4) : "", m.boot ? m.boot[1].toFixed(4) : "", m.boot ? m.boot[2].toFixed(4) : "", m.unseen.macro_f1.toFixed(4), m.theta ?? ""]; }));
   let h = `<h2>현재 결과 (업데이트된 코드 · 개발 구간에서 고른 θ·RAG 설정) ${csvBtn("results")}</h2>
   <div class="note">질의 ${n}개 (처음 보는 대상 ${D.queries.filter(q => q.unseen).length}) · 정답 분포 지지/조건부/거절 = ${D.gold_dist.join("/")} · 값은 모두 예측 파일을 <code>metrics.summarize</code>·<code>paired_bootstrap</code>으로 이 화면을 만들 때 다시 계산한 것.
   '실행 표 대조'는 스크립트가 만든 <code>eval_t6.md</code>·<code>baselines_t6.md</code>의 숫자와 같은지 (✓ = 소수 셋째 자리까지 같음).</div>
-  <table><tr><th>조건</th><th>종류</th><th class="num">n</th><th class="num">macro-F1</th><th class="num">정확도</th><th class="num">예측 지지/조건부/거절</th><th>O2-HB − 이 조건 (macro-F1, 95% 구간)</th><th class="num">처음 보는 대상 F1</th><th class="num">θ</th><th>실행 표 대조</th></tr>
+  <table><tr><th>조건</th><th>종류</th><th class="num">n</th><th class="num">macro-F1</th><th class="num">정확도</th><th class="num">예측 지지/조건부/거절</th><th>${REF} − 이 조건 (macro-F1, 95% 구간)</th><th class="num">처음 보는 대상 F1</th><th class="num">θ</th><th>실행 표 대조</th></tr>
   ${conds.map(row).join("")}</table>
-  <details><summary>추가 조건 (제거·대조 실험 ${D.conds.extra.length}개)</summary><table><tr><th>조건</th><th>종류</th><th class="num">n</th><th class="num">macro-F1</th><th class="num">정확도</th><th class="num">분포</th><th>O2-HB − 이 조건</th><th class="num">처음 보는 대상 F1</th><th class="num">θ</th><th>실행 표 대조</th></tr>${D.conds.extra.map(row).join("")}</table></details>
+  <details><summary>추가 조건 (제거·대조 실험 ${D.conds.extra.length}개)</summary><table><tr><th>조건</th><th>종류</th><th class="num">n</th><th class="num">macro-F1</th><th class="num">정확도</th><th class="num">분포</th><th>${REF} − 이 조건</th><th class="num">처음 보는 대상 F1</th><th class="num">θ</th><th>실행 표 대조</th></tr>${D.conds.extra.map(row).join("")}</table></details>
   ${src("file", D.meta.run_dir + "/predictions_t6.jsonl · predictions_t6_baselines.jsonl")}
   <div class="note">해석 메모: MAJ(항상 다수 입장) 정확도가 가장 높은데 macro-F1은 낮다 → 정답이 '지지'에 몰려 있어(${(D.gold_dist[0]/n*100).toFixed(0)}%) 정확도만으로는 비교가 어렵다. 그래서 주 지표는 macro-F1.</div>`;
 
