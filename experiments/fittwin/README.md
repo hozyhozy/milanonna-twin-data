@@ -74,6 +74,49 @@ python3 experiments/fittwin/forms.py --run mid --score-quiz 0_코더_자격시�
 .venv-st/bin/python experiments/fittwin/factorial_t6.py --run mid --n 100 --persons P01,P02,P03,P04
 ```
 
+### 12/06 추가 2: 코드북 자동 귀납 — 사람은 통합 대신 검증 (TnT-LLM, Wan et al., 2024)
+
+상위 틀(A–C–V, Schwartz 19 가치)은 이론으로 고정하고 A·C 범주만 데이터에서 귀납합니다. 사람이 하던 통합(양식 1·1b 검토)을 정해진 절차가 대신하고, 사람은 배정이 맞는지 검증만 합니다.
+
+| 무엇 | 파일 | 하는 일 |
+|---|---|---|
+| ① 귀납 | `induce.py` | Train 꼬리표를 무작위 순서로 200개씩 나눠 초기 → 갱신(묶음마다 합치기·고치기·새로 만들기) → 검토(겹침·A/C 수준·양극 척도). 범주 수 상한(A 분야당 15, C 25), 온도 0 |
+| ② 선택 · 안정성 | `induce.py --trials 5` | 순서만 바꿔 5번 귀납 → 개발 구간 꼬리표 포괄률이 가장 높은 후보를 `codebook.json` · `codebook_c.json` (v1-tnt) 으로. 후보끼리 분할 일치 ARI. 확정 코드북이 이미 있으면 멈춤 (`--force`) |
+| ③ 포화 곡선 | `induction/saturation.csv` · `induction.md` | 미니배치마다 범주 수 · 새로 생김 · 합침 · 빠짐 (꼬리표는 포화하지 않으므로 범주 단위) |
+| ④ 사람 검증 | `label_acc.py` (+ 양식 3 · 3b) | 배정 범주 vs 같은 묶음의 무작위 범주 짝 비교. LLM 이 전체를 판정, 사람은 `3c_라벨정확도_확인.xlsx` 100문항 → `--score` 로 사람 정확도 · 사람–LLM 일치(κ) |
+| ⑤ 사람 코드북 비교 | `induce.py --human-book` | 같은 Train 속성 꼬리표를 사람이 검토한 코드북에도 배정 → ARI · 범주 대응표 · 포괄률 비교 |
+
+```bash
+.venv-st/bin/python experiments/fittwin/extract_stances.py --run mid_yt_v3 --data data/influencers/mid_yt_dev --persons P01,P02 --split Dev
+.venv-st/bin/python experiments/fittwin/induce.py --run mid_yt_v3 --trials 5 --human-book experiments/runs/fittwin/mid_yt/codebook.json
+.venv-st/bin/python experiments/fittwin/assign.py --run mid_yt_v3 && .venv-st/bin/python experiments/fittwin/assign.py --run mid_yt_v3 --slot C
+.venv-st/bin/python experiments/fittwin/label_acc.py --run mid_yt_v3            # 채운 뒤: --score 3c_라벨정확도_확인_채움.xlsx
+```
+다음 단계(아직 없음): 범주 상한 민감도(C 15/25/35), 대기열이 많아지면 갱신 지시문으로 v2.
+
+### 12/06 추가 3: 결과(C) = 고객이 지각하는 혜택·경험 (추출 acv4) · C 는 Claude 가 코딩
+
+- **정의:** C 는 그 성질이 쓰는 사람에게 주는 혜택이나 경험이다. 기능 혜택(몸·생활에 생기는 일)과 정서·경험 혜택(느끼는 감정·경험)을 모두 넣는다. Boughanmi et al.(2025)의 "attributes capture the benefits customers seek"를 따르고, 유형 구분은 Olson & Reynolds(1983)의 기능적·심리사회적 결과를 따른다.
+- **추출 `extract_stances.py` (schema acv4):**
+  - v3 의 "A 바로 위 한 단계만 · 자신감 X" 규칙을 뺐다.
+  - 대신 "원문 단서가 가리키는 결과만 쓰고, 단서 없는 먼 결과는 덧붙이지 않는다"는 규칙을 넣었다.
+  - `consequence.type` 은 `기능` 또는 `정서·경험`이다.
+  - 평가어만 있는 말(좋다, 만족스럽다)은 여전히 C 가 아니다.
+  - V 규칙은 바꾸지 않았다 (엄격 기준 유지).
+- **C 코드북 · 배정:** LLM API 를 쓰지 않고 Claude(대화 안)가 꼬리표를 읽고 직접 만들고 배정했다 (`codebook_c.json` method `claude`). 배정은 `assign.py --slot C --manual 배정.json` 으로 표준 파일(assign_c.json · csv · 대기열 · 점검표)에 쓴다. `assigned_by` 칸에 누가 배정했는지 남는다.
+- **검증:**
+  - `label_acc.py --judge-slots A` 로 DeepSeek 은 A 만 판정한다.
+  - C 의 독립 검증은 사람 3c 다. Claude 가 자기 배정을 판정하는 것은 독립 검증이 아니다.
+  - Claude 가 채운 판정은 `--score 파일 --who Claude` 로 '## Claude 판정' 절에 따로 적는다 (사람 판정으로 보고하지 않음).
+  - `--extra N` 은 사람 양식 밖 문항 N개로 `3c_추가표본.xlsx` 를 만든다.
+
+```bash
+.venv-st/bin/python experiments/fittwin/extract_stances.py --run mid_yt_v4 --data data/influencers/mid_yt --persons P01,P02 --split Train   # Holdout · Dev 도
+.venv-st/bin/python experiments/fittwin/induce.py --run mid_yt_v4 --data data/influencers/mid_yt --slots A --trials 5 --human-book experiments/runs/fittwin/mid_yt/codebook.json
+.venv-st/bin/python experiments/fittwin/assign.py --run mid_yt_v4 && .venv-st/bin/python experiments/fittwin/assign.py --run mid_yt_v4 --slot C --manual 배정.json
+.venv-st/bin/python experiments/fittwin/label_acc.py --run mid_yt_v4 --judge-slots A --extra 400
+```
+
 T6 파라미터는 `ftcommon.T6_PARAMS`(미리 정한 값). 인터뷰 자료에는 개발 구간이 없어 Holdout으로 조정하지 않습니다.
 
 ## 덱 ↔ 코드 대응
