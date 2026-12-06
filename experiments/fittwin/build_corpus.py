@@ -95,7 +95,7 @@ def main():
     # 엑셀 날짜와 한국 시간 날짜가 분할 경계(FitTwin Dev 시작, Holdout 시작)를 사이에 두고 갈리는 영상
     cross = [(r["video_id"], str(splits.get(r["video_id"], ("", r["excel"]))[1].get("업로드일")), r["upload_date"])
              for r in recs if r.get("upload_date")]
-    cross = [c for c in cross if any((c[1] < b) != (c[2] < b) for b in ("2024-07-01", "2025-01-01"))]
+    cross = [c for c in cross if c[1] and any((c[1] < b) != (c[2] < b) for b in ("2024-07-01", "2025-01-01"))]  # 엑셀 날짜가 빈 영상은 한국 시간 날짜로 나눔
 
     n_utt, stat, meta, recheck = 0, Counter(), [], []
     tdir = os.path.join(a.raw, "transcripts")
@@ -104,17 +104,26 @@ def main():
             sp, row = splits.get(r["video_id"], (r["sheet"], r["excel"]))
             date = r.get("upload_date") or str(row.get("업로드일"))
             sc, sub = sponsor_check(row, r["title"], r["description"]), r["subtitle"]
+            kw = bool(sc["desc_sponsor_kw"] or sc["title_sponsor_kw"])
+            # (12/06 결정) 날짜는 한국 시간, 협찬 문구가 있으면 협찬. '확인필요' 영상도 이 규칙으로 분할을 정한다
+            if sp.startswith("확인필요(설명란 광고문구)"):              # 엑셀이 설명란 광고 문구로 표시 → 협찬
+                sp = "Train기간_협찬" if date < "2025-01-01" else "평가3_협찬(협찬문구)"
+            elif sp.startswith("확인필요"):                              # 조회 실패 등 → 한국 시간 날짜로 나눔
+                sp = ("Train기간_협찬" if kw else "평가1_Train") if date < "2025-01-01" else \
+                     ("평가3_협찬(협찬문구)" if kw else "평가2_홀드아웃")
             # 엑셀은 비협찬 시트인데 설명란·제목에 협찬 문구가 있는 영상 → 다시 볼 목록. Train이면 협찬으로 보고 추출에서 뺀다
             sp_flag = TRAIN_SPLITS.get(sp)
-            if sp in ("평가1_Train", "평가2_홀드아웃") and (sc["desc_sponsor_kw"] or sc["title_sponsor_kw"]):
+            if sp in ("평가1_Train", "평가2_홀드아웃") and kw:
                 recheck.append({"video_id": r["video_id"], "person": r["person"], "split": sp, "upload_date": date,
                                 "keywords": "|".join(sc["desc_sponsor_kw"] + sc["title_sponsor_kw"]),
-                                "action": "utterances에서 sponsored=true" if sp == "평가1_Train" else "평가2 후보에서 빼는 것 검토",
+                                "action": "utterances에서 sponsored=true" if sp == "평가1_Train" else "평가2(Holdout) 후보에서 뺌 (협찬으로 봄)",
                                 "lines": " / ".join(l.strip()[:150] for l in (r["description"] or "").splitlines()
                                                      if any(k in l for k in sc["desc_sponsor_kw"]))[:400],
                                 "url": r["url"]})
                 if sp == "평가1_Train":
                     sp_flag = True
+                else:                                            # 평가2 → Holdout 후보에서 뺌
+                    sp = "평가3_협찬(협찬문구)"
             rel = round(r["view_count"] / base[r["person"]], 3) if date >= "2025-01-01" and r.get("view_count") is not None and base.get(r["person"]) else None
             meta.append({"video_id": r["video_id"], "person": r["person"], "split": sp, "upload_date": date,
                          "collected_at": r["collected_at"], "title": r["title"], "duration_min": round((r["duration_sec"] or 0) / 60, 1),
@@ -160,7 +169,7 @@ def main():
     if recheck:
         c = Counter(x["split"] for x in recheck)
         print(f"주의: 엑셀은 비협찬인데 설명란·제목에 협찬 문구가 있는 영상 {len(recheck)}편 {dict(c)} → {os.path.relpath(rc_path, ROOT)}")
-        print("  평가1_Train 영상은 sponsored=true로 넣어 추출에서 뺐습니다. 평가2 영상은 정답 후보에서 뺄지 확인하세요.")
+        print("  평가1_Train 영상은 sponsored=true로 넣어 추출에서 뺐고, 평가2 영상은 Holdout 후보에서 뺐습니다 (협찬으로 봄).")
     if cross:
         print(f"주의: 엑셀 날짜와 한국 시간 날짜가 분할 경계를 사이에 두고 다른 영상 {len(cross)}편 (video_id, 엑셀, KST): {cross}")
         print("  FitTwin은 KST 날짜로 Train/Dev/Holdout을 나눕니다. 엑셀 시트 분할을 고칠지 확인하세요.")
