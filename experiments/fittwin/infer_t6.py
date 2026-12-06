@@ -337,14 +337,14 @@ class TwinV3(Twin):
 
     def sim(self, p, q, dom=None):
         """Sim(P,Q) = max(λ, √(max(ε,S_C) · max(ε,S_V))) — 기하평균 (12/06). dom 은 받기만 하고 쓰지 않는다.
-        O3-noV / O3-noC 는 한쪽 코사인만 그대로 쓴다 (ε 없음)."""
+        O3-noV / O3-noC 는 한쪽 코사인만 쓰되 O3 와 같은 하한 ε 을 둔다 (12/07 검수: 한 번에 한 가지만 바꾸도록)."""
         if p == q:
             return 1.0
         key = (min(p, q), max(p, q))
         if key not in self._sim3:
             s_c, s_v = self.parts3(p, q)
             eps = self.P.get("cv_eps", 0.0)
-            s = s_c if self.sim_mode3 == "C" else s_v if self.sim_mode3 == "V" else \
+            s = max(eps, s_c) if self.sim_mode3 == "C" else max(eps, s_v) if self.sim_mode3 == "V" else \
                 float(np.sqrt(max(eps, s_c) * max(eps, s_v)))                      # 기하평균 + 요소별 하한 ε
             self._sim3[key] = max(self.P["lam"], s)                                # 하한 λ
         return self._sim3[key]
