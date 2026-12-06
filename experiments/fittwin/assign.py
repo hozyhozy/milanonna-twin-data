@@ -27,6 +27,9 @@ v3 (12/04): T4-C 결과 배정 — python3 experiments/fittwin/assign.py --run m
   - 결과(C) 꼬리표를 결과 코드북(codebook_c.json, 없으면 codebook_c_draft.json)의 범주 하나 + 방향에 닫힌 배정.
   - 결과는 분야를 나누지 않으므로 꼬리표마다 한 번만 배정한다.
   - 출력: assign_c.json {"map": {결과 꼬리표: {"cat", "dir"}}}, assign_c.csv, queue_c.csv
+  - (12/06) --manual 파일.json: LLM 을 부르지 않고, 사람이나 Claude 가 미리 정한 배정을 읽어 같은 형식으로 쓴다.
+    파일: {"assigned_by": "claude" | "human", "map": {결과 꼬리표: {"cat": 범주 ID 또는 "없음", "dir": "+" 또는 "-"}}}
+    추출의 결과 꼬리표가 파일에 하나라도 없으면 멈춘다 (빠진 꼬리표를 '없음'으로 몰래 채우지 않음).
 """
 import argparse, json, os, random
 from collections import Counter, defaultdict
@@ -235,7 +238,10 @@ def main():
     ap.add_argument("--reps", type=int, default=1, help="순서만 바꿔 몇 번 배정할지 (2–3이면 다수결 + 경계 모호 표시)")
     ap.add_argument("--seed", type=int, default=0, help="섞기 기본 seed (assign_seeds.jsonl 에 기록)")
     ap.add_argument("--out-suffix", default="", help="(요인 시험용) 출력 파일 이름 뒤에 붙일 말")
+    ap.add_argument("--manual", default="", help="(--slot C) LLM 대신 이 JSON 의 배정을 쓴다 (Claude·사람이 정한 배정)")
     a = ap.parse_args()
+    if a.manual and a.slot != "C":
+        raise SystemExit("--manual 은 지금 --slot C 에서만 씁니다.")
     d = run_dir(a.run)
     if a.slot == "C":
         return main_c(a, d)
@@ -261,6 +267,7 @@ def main():
     sfx = a.out_suffix
     name = {c["id"]: c["name"] for cats in book["domains"].values() for c in cats}
     write_json(os.path.join(d, f"assign{sfx}.json"), {"codebook_version": book.get("version"), "reviewed": reviewed,
+                                                 "codebook_method": book.get("method", "human"),   # tnt = induce.py 자동 귀납
                                                  "order": a.order, "reps": a.reps, "seed": a.seed,
                                                  "unstable": [{"domain": dm, "tag": t, "answers": v} for (dm, t), v in unstable.items()],
                                                  "map": {dom: dict(m) for dom, m in amap.items()}})
@@ -289,7 +296,7 @@ def main():
     n_ok = sum(1 for r in rows if r[2] != "없음")
     print(f"배정: 꼬리표 {len(rows)} 중 {n_ok} 배정, 대기열 {len(queue)} (새 개념 후보 {sum(q[4] == '예' for q in queue)}, "
           f"경계 모호 {len(unstable)}) · 순서 {a.order}{f' × {a.reps}번' if a.reps > 1 else ''}"
-          f" · 코드북 {'v1 확정' if reviewed else '초안(검토 전)'} · 점검표 codebook_check{sfx}.md")
+          f" · 코드북 {('v1 자동 귀납' if book.get('method') == 'tnt' else 'v1 확정') if reviewed else '초안(검토 전)'} · 점검표 codebook_check{sfx}.md")
 
 
 def main_c(a, d):
@@ -298,8 +305,24 @@ def main_c(a, d):
     cats = [c for c in book["domains"].get(C_GROUP, []) if not c.get("candidate")]
     recs = read_jsonl(os.path.join(d, "extract.jsonl")) + read_jsonl(os.path.join(d, "extract_holdout.jsonl"))
     info = collect_c(recs)
-    llm = get_llm("tagger")
-    if llm is None:                                                       # 모의 모드: 결과 표현 → 잠재 결과 이름
+    by = "llm"
+    if a.manual:                                                          # Claude·사람이 정한 배정을 그대로 씀
+        man = read_json(a.manual)
+        by = man.get("assigned_by", "manual")
+        ids = {c["id"] for c in cats}
+        miss = [t for t in info if t not in man["map"]]
+        bad = sorted({str(m.get("cat")) for m in man["map"].values() if m.get("cat") not in ids and m.get("cat") not in (None, "없음")})
+        if miss or bad:
+            raise SystemExit(f"--manual 파일 문제: 빠진 꼬리표 {len(miss)}개 (예: {miss[:5]}), 코드북에 없는 범주 {bad[:5]}. 아무것도 쓰지 않았습니다.")
+        amap = {}
+        for t in info:
+            m = man["map"][t]
+            cid = m.get("cat") if m.get("cat") in ids else None
+            amap[t] = {"cat": cid, "dir": parse_dir(m.get("dir")) if cid else 0}
+    llm = None if a.manual else get_llm("tagger")
+    if a.manual:
+        pass
+    elif llm is None:                                                     # 모의 모드: 결과 표현 → 잠재 결과 이름
         syn_c = read_json(os.path.join(data_dir(a.run, a.data), "_mock_c_synonyms.json"))
         by_name = {c["name"]: c["id"] for c in cats}
         amap = {}
@@ -317,7 +340,11 @@ def main_c(a, d):
         unstable = {}
     sfx = a.out_suffix
     name = {c["id"]: c["name"] for c in cats}
+    if a.manual:
+        a.order, a.reps = "manual", 1
     write_json(os.path.join(d, f"assign_c{sfx}.json"), {"codebook_version": book.get("version"), "reviewed": reviewed,
+                                                     "codebook_method": book.get("method", "human"),
+                                                     "assigned_by": by,   # llm | claude | human
                                                      "order": a.order, "reps": a.reps, "seed": a.seed,
                                                      "unstable": [{"tag": t, "answers": v} for t, v in unstable.items()], "map": amap})
     rows, queue = [], []
@@ -333,8 +360,9 @@ def main_c(a, d):
     coverage_report(os.path.join(d, f"codebook_c_check{sfx}.md"), "결과(C) 코드북 점검 — 포괄률 · 1% 미만 범주",
                     {C_GROUP: [(amap.get(t, {}).get("cat"), v["n"]) for t, v in info.items()]}, {C_GROUP: name})
     n_ok = sum(1 for r in rows if r[1] != "없음")
-    print(f"결과 배정: 꼬리표 {len(rows)} 중 {n_ok} 배정, 대기열 {len(queue)} (경계 모호 {len(unstable)}) · 순서 {a.order}"
-          f"{f' × {a.reps}번' if a.reps > 1 else ''} · 결과 코드북 {'v1 확정' if reviewed else '초안(검토 전)'} · 점검표 codebook_c_check{sfx}.md")
+    meth = {"tnt": "v1 자동 귀납", "claude": "v1 Claude 작성"}.get(book.get("method"), "v1 확정")
+    print(f"결과 배정 ({by}): 꼬리표 {len(rows)} 중 {n_ok} 배정, 대기열 {len(queue)} (경계 모호 {len(unstable)}) · 순서 {a.order}"
+          f"{f' × {a.reps}번' if a.reps > 1 else ''} · 결과 코드북 {meth if reviewed else '초안(검토 전)'} · 점검표 codebook_c_check{sfx}.md")
 
 
 if __name__ == "__main__":
