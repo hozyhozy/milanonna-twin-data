@@ -97,14 +97,24 @@ def collect_c(recs):
     return out
 
 
+def parse_cats(text, what):
+    """LLM 이 낸 범주 목록을 읽는다. 읽지 못하면 (출력이 길이 제한에서 잘림 등) 빈 초안을 쓰지 않고 멈춘다.
+    12/06: 결과 코드북 초안이 3000 토큰에서 잘려 JSON 이 깨졌는데 '범주 0개'로 조용히 저장된 일이 있었음."""
+    got = parse_json(text)
+    if not isinstance(got, dict) or not isinstance(got.get("categories"), list):
+        raise SystemExit(f"{what}: LLM 응답을 읽지 못했습니다 (길이 {len(text)}자, 끝: …{text[-80:]!r}). "
+                         f"출력이 잘렸으면 max_tokens 를 늘리거나 범주 상한을 줄이세요. 초안 파일은 쓰지 않았습니다.")
+    return [c for c in got["categories"] if isinstance(c, dict) and c.get("name")]
+
+
 def draft_llm_c(llm, tags):
     """결과 범주 초안 (LLM). 많이 쓴 결과 꼬리표 200개까지만 보여 준다."""
     items = sorted(tags.items(), key=lambda t: (-t[1]["n"], t[0]))[:200]
     lines = "\n".join(f"- {t} · {v['n']}회 · {len(v['persons'])}명 · {v['ex'][0] if v['ex'] else ''}" for t, v in items)
     hi = min(25, max(5, len(tags) // 6))                                   # 결과는 분야 공통이라 상한을 조금 크게
     text, _ = llm.chat(system=SYSTEM_C, user=USER_C.format(items=lines, lo=4, hi=hi),
-                       temperature=0, max_tokens=3000, seed=0, json_mode=True)
-    return [c for c in ((parse_json(text) or {}).get("categories") or []) if isinstance(c, dict) and c.get("name")]
+                       temperature=0, max_tokens=8000, seed=0, json_mode=True)   # 범주 25개 × 예시 → 3000 토큰으로는 잘림
+    return parse_cats(text, "결과 범주 초안")
 
 
 def draft_mock_c(syn_c):
@@ -165,8 +175,8 @@ def draft_llm(llm, dom, tags):
     lines = "\n".join(f"- {t} · {v['n']}회 · {len(v['persons'])}명 · {v['ex'][0] if v['ex'] else ''}" for t, v in items)
     hi = min(15, max(4, len(tags) // 6))                                   # 꼬리표가 많을수록 범주를 조금 더 (최대 15)
     text, _ = llm.chat(system=SYSTEM, user=USER.format(dom=dom, items=lines, lo=3, hi=hi),
-                       temperature=0, max_tokens=2500, seed=0, json_mode=True)
-    return [c for c in ((parse_json(text) or {}).get("categories") or []) if isinstance(c, dict) and c.get("name")]
+                       temperature=0, max_tokens=6000, seed=0, json_mode=True)
+    return parse_cats(text, f"속성 범주 초안 ({dom})")
 
 
 def draft_common(llm, groups):
@@ -174,8 +184,8 @@ def draft_common(llm, groups):
     if len(groups) < 2:                                                    # 도메인이 하나뿐이면 공통을 따질 수 없음
         return []
     lines = "\n".join(f"- {dom} · {c['name']} · {c.get('definition', '')}" for dom, cats in groups.items() for c in cats)
-    text, _ = llm.chat(system=SYSTEM, user=COMMON_USER.format(cats=lines), temperature=0, max_tokens=1500, seed=0, json_mode=True)
-    cats = [c for c in ((parse_json(text) or {}).get("categories") or []) if isinstance(c, dict) and c.get("name")]
+    text, _ = llm.chat(system=SYSTEM, user=COMMON_USER.format(cats=lines), temperature=0, max_tokens=3000, seed=0, json_mode=True)
+    cats = parse_cats(text, "공통 범주 후보")
     return [{**c, "candidate": True} for c in cats[:6]]                    # candidate: 사람이 '유지'라고 적어야 채택
 
 
