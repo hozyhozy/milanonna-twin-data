@@ -3,12 +3,15 @@
 
 python3 experiments/fittwin/forms.py --run mid                                  # 양식 2·3·4 만들기 (1은 codebook.py 가 만듦)
 python3 experiments/fittwin/forms.py --run mid --score-assign 3_채운것.xlsx       # 속성 범주 배정 일치도 (LLM vs 사람)
+python3 experiments/fittwin/forms.py --run mid --score-assign-c 3b_채운것.xlsx    # 결과 범주 배정 일치도 (LLM vs 사람)
 python3 experiments/fittwin/forms.py --run mid --score-coding 4_코더1.xlsx,4_코더2.xlsx   # 추출 정확도 (+ 코더 간 κ)
 
 양식
   1_코드북_검토.xlsx           (codebook.py)  범주마다 유지/수정/삭제/합치기 · 선행연구 대응         → codebook.py --apply
   2_Holdout_정답_확인.xlsx     T6 정답 확인: 이 대상에 대한 입장이 답에 있나 · 찬반 (모델 찬반은 숨김) → eval_t6.py --gold-check
   3_속성범주_배정_확인.xlsx    T4 배정 확인: 꼬리표마다 범주·방향을 사람이 고름 (모델 답은 숨김)      → --score-assign
+  3b_결과범주_배정_확인.xlsx   T4-C 배정 확인: 결과 꼬리표마다 결과 범주·방향을 사람이 고름 (assign_c.json 이 있을 때만,
+                               이미 있으면 덮어쓰지 않음)                                           → --score-assign-c
   4_추출_코딩.xlsx             T1–T2 추출 확인: 발화 원문만 보고 확장 ASQP + V 를 적음 (입장 · 속성 의견 · V) → --score-coding
 모델 답은 양식에 넣지 않고 labeling/_key_*.json 에 따로 둔다 (사람이 모델 답에 끌려가지 않게).
 """
@@ -16,7 +19,7 @@ import argparse, os, random
 from collections import Counter, defaultdict
 from ftcommon import run_dir, read_jsonl, read_json, write_json, POL2STANCE
 from graph import build, load_maps
-from common import SCHWARTZ
+from ftcommon import SCHWARTZ19 as SCHWARTZ                     # v3: 코딩 양식의 가치 목록도 19칸
 import coding as CD
 
 GUIDE_FONT = ("Arial", 10)
@@ -138,10 +141,70 @@ def form_assign(d, path, persons, n, seed):
     return len(rows)
 
 
-def score_assign(d, path):
+def form_assign_c(d, path, persons, n, seed):
+    """3b: 결과(C) 범주 배정 확인 — 결과 꼬리표 표본마다 사람이 결과 범주·방향을 고른다 (모델 답은 _key_assign_c.json 에 숨김)."""
+    from assign import load_book
+    from ftcommon import C_GROUP
+    book, _ = load_book(d, "C")
+    cats = [c for c in book["domains"].get(C_GROUP, []) if not c.get("candidate")]
+    am = read_json(os.path.join(d, "assign_c.json"))["map"]
+    graph = read_json(os.path.join(d, "graph.json"))
+    seen, pool = set(), defaultdict(list)
+    for b in graph["boxes"]:                                                        # 결과 꼬리표마다 (분야 공통이라 꼬리표로만 겹침 판단)
+        for o in b.get("opinions") or []:
+            t = o.get("C_tag")
+            if t and b["holder"] in persons and t not in seen:
+                seen.add(t)
+                pool[b["holder"]].append({"holder": b["holder"], "domain": b["domain"], "topic": b["topic"], "id": b["id"],
+                                          "A_tag": o.get("tag") or "", "C_tag": t, "C_phrase": o.get("C_phrase") or ""})
+    r = random.Random(seed)
+    sample = []
+    for p in sorted(pool):                                                         # 사람마다 같은 수 (모자라면 있는 만큼)
+        xs = sorted(pool[p], key=lambda x: (x["id"], x["C_tag"]))
+        r.shuffle(xs)
+        sample += xs[:max(1, n // max(1, len(pool)))]
+    wb, F, B, HEAD, FILL, AL = _wb()
+    _guide(wb, [
+        "T4-C 결과 범주 배정을 확인하는 양식입니다. 한 줄 = 결과(C) 꼬리표 하나.",
+        "결과 꼬리표는 '그 성질 때문에 쓰는 사람에게 생기는 일'입니다. LLM이 원문의 단서 구절을 보고 추론해서 적었습니다.",
+        "'결과 범주 목록' 시트를 보고, 꼬리표마다 결과 범주 하나와 방향(+/−)을 고릅니다. 모델 답은 숨겨 두었습니다.",
+        "  범주: 결과 범주 목록에서 고릅니다. 결과 범주는 분야를 나누지 않습니다 (모든 분야가 같은 목록).",
+        "  '없음': 맞는 범주가 없을 때. 또는 꼬리표가 결과가 아닐 때 — 제품의 성질(A, 예: 지속력이 좋다), 평가어(좋다·편하다), 가치(자신감·안전).",
+        "  방향: 꼬리표가 그 범주의 + 쪽이면 +, − 쪽이면 −. 예: '날씬해 보인다' → 체형 인상 +, '뚱뚱해 보인다' → 체형 인상 −",
+        "  참고 칸(대상 · 특성 A 꼬리표 · 단서 구절)은 판단을 돕는 정보입니다. 결과 꼬리표가 단서 구절과 맞지 않으면 메모에 적습니다.",
+        "다 채우면: python3 experiments/fittwin/forms.py --run <run> --score-assign-c 이 파일 → 범주 일치율 · κ · 방향 일치율",
+    ], F)
+    rows = [[i + 1, x["holder"], x["domain"], x["topic"], x["A_tag"], x["C_tag"], x["C_phrase"]] for i, x in enumerate(sample)]
+    ws = _sheet(wb, "배정", ["번호", "사람", "도메인", "대상", "특성(A) 꼬리표", "결과(C) 꼬리표", "단서 구절", "범주", "방향", "메모"],
+                rows, 8, [6, 6, 10, 16, 18, 22, 34, 22, 6, 20], F, B, HEAD, FILL, AL)
+    lst = wb.create_sheet("결과 범주 목록")
+    for j, c in enumerate(["범주", "정의", "+ 쪽", "− 쪽", "예시 꼬리표"], 1):
+        lst.cell(1, j, c).font = B
+    k = 2
+    for c in cats:
+        for j, v in enumerate([f"{c['id']} {c['name']}", c.get("definition", ""), c.get("plus", ""), c.get("minus", ""),
+                               " | ".join(c.get("examples", [])[:3])], 1):
+            lst.cell(k, j, v).font = F
+        k += 1
+    lst.cell(k, 1, "없음").font = F
+    for j, w in enumerate([22, 40, 20, 20, 40], 1):
+        lst.column_dimensions[lst.cell(1, j).column_letter].width = w
+    _dv(ws, ["+", "−"], f"I2:I{len(rows) + 1}")
+    from openpyxl.worksheet.datavalidation import DataValidation
+    dv = DataValidation(type="list", formula1=f"='결과 범주 목록'!$A$2:$A${k}", allow_blank=True)
+    ws.add_data_validation(dv)
+    dv.add(f"H2:H{len(rows) + 1}")
+    wb.save(path)
+    key = {str(i + 1): am.get(x["C_tag"], {"cat": None, "dir": 0}) for i, x in enumerate(sample)}
+    write_json(os.path.join(os.path.dirname(path), "_key_assign_c.json"), key)
+    return len(rows)
+
+
+def score_assign(d, path, key_name="_key_assign.json", label="속성 범주"):
+    """채운 배정 확인 양식(3 또는 3b) → 사람 vs 모델 범주 일치율 · κ · (같은 범주일 때) 방향 일치율."""
     import pandas as pd
     s = lambda v: "" if v is None or (isinstance(v, float) and v != v) else str(v).strip()
-    key = read_json(os.path.join(d, "labeling", "_key_assign.json"))
+    key = read_json(os.path.join(d, "labeling", key_name))
     df = pd.read_excel(path, sheet_name="배정", dtype=str)
     hm, mm, hd, md_ = [], [], [], []
     for _, r in df.iterrows():
@@ -157,7 +220,7 @@ def score_assign(d, path):
     if not hm:
         raise SystemExit("채운 줄이 없습니다.")
     agree = sum(a == b for a, b in zip(hm, mm)) / len(hm)
-    print(f"속성 범주 배정 — 사람 {len(hm)}줄: 범주 일치 {agree:.3f}, κ {CD.cohen_kappa(hm, mm):.3f}"
+    print(f"{label} 배정 — 사람 {len(hm)}줄: 범주 일치 {agree:.3f}, κ {CD.cohen_kappa(hm, mm):.3f}"
           + (f" · 같은 범주 {len(hd)}줄의 방향 일치 {sum(a == b for a, b in zip(hd, md_)) / len(hd):.3f}" if hd else ""))
     top = Counter((a, b) for a, b in zip(hm, mm) if a != b).most_common(5)
     for (a, b), n in top:
@@ -316,6 +379,8 @@ def main():
     ap.add_argument("--per-person", type=int, default=20, help="양식 4 발화 수 (사람마다)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--score-assign", default="")
+    ap.add_argument("--n-assign-c", type=int, default=100, help="양식 3b 결과 꼬리표 수 (사람마다 같은 수, 모자라면 있는 만큼)")
+    ap.add_argument("--score-assign-c", default="", help="채운 3b_결과범주_배정_확인.xlsx")
     ap.add_argument("--score-coding", default="", help="채운 4_추출_코딩.xlsx (쉼표로 두 코더)")
     a = ap.parse_args()
     d = run_dir(a.run)
@@ -323,6 +388,8 @@ def main():
     os.makedirs(lab, exist_ok=True)
     if a.score_assign:
         return score_assign(d, a.score_assign)
+    if a.score_assign_c:
+        return score_assign(d, a.score_assign_c, "_key_assign_c.json", "결과 범주")
     from assign import load_book
     book, _ = load_book(d)
     graph = read_json(os.path.join(d, "graph.json"))
@@ -336,8 +403,15 @@ def main():
     sample = CD.sample_utterances(recs, a.per_person, a.seed)
     write_json(os.path.join(lab, "_key_coding_sample.json"), [r["utt_id"] for r in sample])
     form_coding(os.path.join(lab, "4_추출_코딩.xlsx"), sample, book)
-    print(f"양식: 2_Holdout_정답_확인 {n2}줄 · 3_속성범주_배정_확인 {n3}줄 · 4_추출_코딩 {len(sample)}발화 → {lab}\n"
-          f"(1_코드북_검토.xlsx 는 codebook.py 가 만듦)")
+    p3b = os.path.join(lab, "3b_결과범주_배정_확인.xlsx")
+    if not os.path.exists(os.path.join(d, "assign_c.json")):
+        msg3b = "3b 없음 (assign.py --slot C 를 먼저)"
+    elif os.path.exists(p3b):                                                      # 사람이 채운 표를 지키려고 덮어쓰지 않음
+        msg3b = "3b 이미 있음 (덮어쓰지 않음)"
+    else:
+        msg3b = f"3b_결과범주_배정_확인 {form_assign_c(d, p3b, persons, a.n_assign_c, a.seed)}줄"
+    print(f"양식: 2_Holdout_정답_확인 {n2}줄 · 3_속성범주_배정_확인 {n3}줄 · {msg3b} · 4_추출_코딩 {len(sample)}발화 → {lab}\n"
+          f"(1_코드북_검토.xlsx · 1b_결과코드북_검토.xlsx 는 codebook.py 가 만듦)")
 
 
 if __name__ == "__main__":

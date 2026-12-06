@@ -29,6 +29,7 @@ import numpy as np
 from ftcommon import (run_dir, read_json, write_json, write_csv, data_dir, load_corpus, get_llm, parse_json,
                       sim_matrix, load_params, CATEGORIES)
 from profiles import by_person, value_profile, cosine, beta_hat, VALUES, EFFECT_SIGN
+from ftcommon import value_axes                                    # v3: 가치 이름(19칸 또는 예전 10칸) → 19칸
 from common import SCHWARTZ
 
 SYSTEM = "너는 브랜드 소개 문구를 인물 온톨로지와 같은 칸으로 분해하는 코더다. 문구에 없는 것은 채우지 않는다. JSON으로만 답한다."
@@ -85,7 +86,7 @@ def extract_brand(llm, b):
                 for x in j.get(key) or [] if isinstance(x, dict) and x.get("tag")]
     return {"category": j.get("category") if j.get("category") in CATEGORIES else b.get("category", "기타"),
             "features": tags("features"), "consequences": tags("consequences"),
-            "values": [v for v in j.get("values") or [] if isinstance(v, dict) and v.get("schwartz") in VALUES]}
+            "values": [v for v in j.get("values") or [] if isinstance(v, dict) and value_axes(v.get("schwartz") or "")]}
 
 
 def candidates_for(tags, classes_slot, top):
@@ -144,7 +145,8 @@ def link(slot, items, classes, llm, syn, top):
 def brand_value_vec(bm):
     v = np.zeros(len(VALUES))
     for x in bm["values"]:
-        v[VALUES.index(x["schwartz"])] += EFFECT_SIGN.get(x.get("effect"), 1.0)   # 지키는 가치 +, 해치는 가치 −
+        for name19, share in value_axes(x["schwartz"]):          # 예전 10칸 이름이면 하위 가치에 나눠 담음
+            v[VALUES.index(name19)] += share * EFFECT_SIGN.get(x.get("effect"), 1.0)   # 지키는 가치 +, 해치는 가치 −
     return v
 
 
