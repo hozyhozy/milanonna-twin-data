@@ -196,7 +196,27 @@ def write_review_form(path, draft):
     wb = Workbook()
     ws = wb.active
     ws.title = "읽는 법"
-    for i, t in enumerate([
+    is_c = draft.get("slot") == "C"                                         # v3 결과(C) 코드북은 안내문이 다름
+    guide_c = [
+        "결과 범주 코드북 검토 양식입니다 (T3-C). LLM이 Train 결과(C) 꼬리표를 보고 만든 초안을 사람이 확정합니다.",
+        "결과 범주 = 제품을 써서 쓰는 사람에게 생기는 일 하나를 재는 양극 척도. 반대말은 같은 범주의 + 쪽 / − 쪽입니다",
+        "  (예: 체형 인상 + 날씬해 보인다 / − 뚱뚱해 보인다, 피부 부담 + 피부가 편하다 / − 피부가 자극받는다).",
+        "결과 범주는 분야를 나누지 않습니다. 뷰티·패션·리빙 … 모든 분야가 같은 목록을 씁니다 (도메인 칸은 '" + C_GROUP + "').",
+        "'범주 검토' 시트의 연노랑 칸만 채웁니다.",
+        "  판단: 유지 / 수정 / 삭제 / 합치기 중 하나 (비우면 유지).",
+        "  수정이면 '수정 이름'·'수정 정의'·'수정 + 쪽'·'수정 − 쪽' 중 바꿀 것만 적습니다.",
+        "  합치기면 '합칠 범주 ID'에 남길 범주의 ID를 적습니다 (이 범주의 꼬리표가 그쪽으로 갑니다).",
+        "  선행연구 대응: 같은 결과가 선행연구(수단–목적 사슬 연구 등)에 있으면 문헌·결과 이름을 적고, 없으면 '데이터만'이라고 적습니다.",
+        "빠진 범주가 있으면 '범주 추가' 시트에 적습니다. 도메인 칸은 비워도 됩니다 (결과 범주로 들어갑니다).",
+        "점검 기준",
+        "  ① 제품의 성질(A)이 범주가 되지 않았나. 제품을 보거나 성분·스펙만으로 알 수 있으면 A입니다 (예: '지속력이 좋다'는 A, '수정 화장을 덜 한다'는 C).",
+        "  ② 평가어(좋다·편하다·만족스럽다)나 가치(자신감·안전·체면)가 범주가 되지 않았나.",
+        "  ③ 단계가 맞나. 성질 바로 위 한 단계의 결과여야 합니다 ('자신감이 생긴다'는 너무 멉니다).",
+        "  ④ 반대말이 다른 범주로 갈라지지 않았나.  ⑤ 두 범주가 같은 뜻이 아닌가.  ⑥ 여러 분야에 함께 쓸 수 있는 이름인가.",
+        "다 채우면: python3 experiments/fittwin/codebook.py --run <run> --slot C --apply 이 파일 → codebook_c.json",
+        "  그다음: assign.py --slot C (결과 꼬리표 배정) → forms.py (3b_결과범주_배정_확인.xlsx 로 배정을 사람이 확인)",
+    ]
+    for i, t in enumerate(guide_c if is_c else [
         "속성 범주 코드북 검토 양식입니다 (T3). LLM이 Train 꼬리표를 보고 만든 초안을 사람이 확정합니다.",
         "범주 = 대상의 성질 하나를 재는 양극 척도. 반대말은 같은 범주의 + 쪽 / − 쪽입니다 (예: 지속성 + 오래 간다 / − 한철이다).",
         "'범주 검토' 시트의 연노랑 칸만 채웁니다.",
@@ -246,7 +266,9 @@ def write_review_form(path, draft):
     ws = wb.create_sheet("범주 추가")
     for j, c in enumerate(["도메인", "이름", "정의", "+ 쪽", "− 쪽", "선행연구 대응", "메모"], 1):
         x = ws.cell(1, j, c); x.font = B; x.fill = HEAD
-    ex = ["패션", "(예시 — 지우고 쓰세요) 관리 편의", "세탁·보관이 쉬운 정도", "관리가 쉽다", "관리가 까다롭다", "Abraham-Murali & Littrell (1995)", ""]
+    ex = ([C_GROUP, "(예시 — 지우고 쓰세요) 피부 부담", "제품을 쓴 뒤 피부가 받는 부담", "피부가 편하다", "피부가 자극받는다", "데이터만", ""]
+          if is_c else
+          ["패션", "(예시 — 지우고 쓰세요) 관리 편의", "세탁·보관이 쉬운 정도", "관리가 쉽다", "관리가 까다롭다", "Abraham-Murali & Littrell (1995)", ""])
     for j, v in enumerate(ex, 1):
         ws.cell(2, j, v).font = Font(name="Arial", size=10, italic=True, color="808080")
     for r in range(3, 30):
@@ -283,15 +305,18 @@ def apply_review(path, draft):
         name = s(r.get("이름"))
         if not name or name.startswith("(예시"):
             continue
-        dom = s(r.get("도메인"))
+        dom = C_GROUP if draft.get("slot") == "C" else s(r.get("도메인"))   # 결과 코드북은 분야 공통 한 묶음
         if not dom:                                                        # 도메인 없는 추가 범주는 어디에 둘지 모름
             print(f"[건너뜀] 범주 추가 '{name}': 도메인 칸이 비어 있음 (패션·뷰티… 또는 '소분야')")
             continue
         cid = f"{dom_code(dom)}-N{i + 1:02d}"                              # 사람이 추가한 범주
         book[dom].append({"id": cid, "name": name, "definition": s(r.get("정의")), "plus": s(r.get("+ 쪽")),
                           "minus": s(r.get("− 쪽")), "examples": [], "literature": s(r.get("선행연구 대응"))})
-    return {"version": "v1", "reviewed": True, "domains": dict(book), "alias": alias,
-            "small_domains": draft.get("small_domains", [])}
+    out = {"version": "v1", "reviewed": True, "domains": dict(book), "alias": alias,
+           "small_domains": draft.get("small_domains", [])}
+    if draft.get("slot"):
+        out["slot"] = draft["slot"]                                        # 결과 코드북 표시 유지
+    return out
 
 
 def main():
@@ -371,7 +396,7 @@ def main_c(a, d):
     form = os.path.join(d, "labeling", "1b_결과코드북_검토.xlsx")
     write_review_form(form, draft)
     print(f"결과 범주 초안 {len(cats)}개 (결과 꼬리표 {len(tags)}개에서) — " + ", ".join(c["name"] for c in cats))
-    print(f"→ {draft_p}\n사람 검토 양식: {form} (읽는 법의 '속성 범주'를 '결과 범주'로 읽으면 됩니다)")
+    print(f"→ {draft_p}\n사람 검토 양식: {form}")
 
 
 if __name__ == "__main__":
