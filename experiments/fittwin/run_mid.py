@@ -19,6 +19,7 @@ MOCK_LLM=1 EMBED_ALLOW_TFIDF=1 python3 experiments/fittwin/run_mid.py --run mock
   assign     T4     꼬리표 → 속성 범주 + 방향 (닫힌 배정), 대기열
   assign_c   T4-C   (v3) 결과 꼬리표 → 결과 범주 + 방향, 대기열 queue_c.csv
   graph      T5     입장 상자 + 공리 검사
+  hvm        (12/06) 함의 행렬 + HVM 지도 (사슬 A → C → V, hvm/hvm.md)
   eval       T6     Stage 0 + Layer 1–3 예측과 채점 (eval_t6.md)
   aspect     T6     의견 조각 평가 (ASQP 식: 속성 범주·방향·감정·결과가 모두 맞아야 맞힘, aspect_t6.md)
   forms      사람 라벨링 양식 2·3·4
@@ -34,7 +35,7 @@ import argparse, os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = {"mock": ["mock_data.py"], "extract": ["extract_stances.py"], "holdout": ["extract_stances.py", "--split", "Holdout"],
            "promote": ["promote.py"], "codebook": ["codebook.py"], "assign": ["assign.py"],
-           "codebook_c": ["codebook.py", "--slot", "C"], "assign_c": ["assign.py", "--slot", "C"], "graph": ["graph.py"],
+           "codebook_c": ["codebook.py", "--slot", "C"], "assign_c": ["assign.py", "--slot", "C"], "graph": ["graph.py"], "hvm": ["hvm.py"],
            "eval": ["eval_t6.py"], "aspect": ["aspect_t6.py"], "forms": ["forms.py"]}
 NEEDS_DATA = {"extract", "holdout", "promote", "codebook", "assign", "codebook_c", "assign_c"}           # --data 를 받는 단계
 NEEDS_PERSONS = {"extract", "holdout", "eval", "aspect", "forms"}                        # --persons 를 받는 단계
@@ -45,7 +46,7 @@ def main():
     ap.add_argument("--run", default="mid")
     ap.add_argument("--data", default="", help="자료 폴더 (기본: run 안의 모의 자료 → data/influencers)")
     ap.add_argument("--persons", default="", help="사람 (예: P01,P02)")
-    ap.add_argument("--stages", default="extract,holdout,codebook,codebook_c,assign,assign_c,graph,eval,aspect,forms")
+    ap.add_argument("--stages", default="extract,holdout,codebook,codebook_c,assign,assign_c,graph,hvm,eval,aspect,forms")
     ap.add_argument("--mock", action="store_true", help="맨 앞에 모의 자료 만들기 (4명, 발화 120개씩, 대상–특징 연결)")
     ap.add_argument("--with-class", action="store_true", help="promote 단계를 넣어 O2-HB-class 비교")
     a = ap.parse_args()

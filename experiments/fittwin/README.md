@@ -55,6 +55,25 @@ python3 experiments/fittwin/forms.py --run mid --score-coding 4_추출_코딩_�
 | 3_속성범주_배정_확인 | 꼬리표마다 범주·방향 (모델 답은 숨김) | LLM 배정 신뢰도 κ | 100개 |
 | 4_추출_코딩 | 발화 원문만 보고 입장 · 속성 의견(의견어·범주·방향·감성) · C(선택) · V | T1–T2 추출 정확도 (입장 F1, 의견 F1 세 수준, 찬반 κ) | 사람당 20발화 |
 
+### 12/06 추가: HVM 사슬 · 추출 설정 시험 · 사람–모델 검증 (Boughanmi et al., 2025 참고)
+
+| 무엇 | 파일 · 옵션 | 하는 일 |
+|---|---|---|
+| 사슬 추출 (acv3) | `extract_stances.py` | 가치 V 를 **결과 C 안에** 둠 (A → C → V 사슬). C 와 무관한 이유만 입장 V 로 남음. `--context 1` = 앞뒤 구간을 읽기 전용 맥락으로 줌 (C·V 단서 구절은 맥락에서 와도 됨, `src`='맥락'). `--layers staged` = A → C → V 를 따로 세 번 호출 (호출 약 3배) |
+| 범주 순서 섞기 | `assign.py --order shuffle` (기본) · `--reps K` | 배정 호출마다 범주 목록 순서를 섞음 (첫 범주 쏠림 방지, 씨앗은 `assign_seeds*.jsonl`). `--reps` 로 K번 배정해 다수결, 흔들린 꼬리표는 `assign_unstable.csv` 와 대기열 '경계 모호' 칸 |
+| 코드북 점검 | `assign.py` → `codebook_check.md` · `codebook_c_check.md` | 배정 비율(덮는 비율), 언급 1% 미만 범주(합치기 후보). `codebook.py --sample N` = 꼬리표 표본으로 초안. 결과 유형(기능적·심리사회적) 칸 |
+| HVM | `hvm.py` (`run_mid.py` 단계 `hvm`) | 사슬로 A→C·C→V 직접 연결, A→V 간접 연결 세기 → 함의 행렬(`implication_matrix.csv`, 칸 = 직접.간접), 문턱 표, Mermaid 지도(`hvm.md`, 사람별 `hvm_<P>.md`). `--cutoff 3 --unit chains|persons` |
+| 코더 자격시험 | `forms.py` → `0_코더_자격시험.xlsx` (+ 정답지) · `--score-quiz` | 10문항 (층 구분 3 · 범주 2 · A→C 1 · 함정 1 · C→V 1 · 감성 2), 9개 이상 통과. 정답지는 LLM 초안이라 연구자가 먼저 확인. 양식 4는 20발화씩 세션 칸 |
+| 사람–모델 검증 | `validate_t6.py --coding 4_채움.xlsx [--twins]` | 층별(A·C·V·A→C·C→V) 일치도·Krippendorff α·F1, 발화당 언급 수 KS, A 상관 행렬 Jennrich(기술 지표), 감성 일치, `--twins` = 같은 표본을 사람 코딩 / 모델 추출로 만든 두 트윈의 Holdout macro-F1. 결과 `validate_t6.md` |
+| 추출 설정 요인 시험 | `factorial_t6.py --n 100` → `--extract` → `--score 4f_채움.xlsx` | 맥락(0/1) × 층(한 번에/층별) × 순서(고정/섞기) 8조합을 같은 표본에 돌려 사람 코딩과 비교, 로지스틱 회귀(상호작용 포함)와 호출·토큰 비용. 결과 `factorial_t6.md` |
+
+```bash
+.venv-st/bin/python experiments/fittwin/hvm.py --run mid --cutoff 3
+python3 experiments/fittwin/forms.py --run mid --score-quiz 0_코더_자격시험_코더1.xlsx
+.venv-st/bin/python experiments/fittwin/validate_t6.py --run mid --coding 4_추출_코딩_코더1.xlsx --twins
+.venv-st/bin/python experiments/fittwin/factorial_t6.py --run mid --n 100 --persons P01,P02,P03,P04
+```
+
 T6 파라미터는 `ftcommon.T6_PARAMS`(미리 정한 값). 인터뷰 자료에는 개발 구간이 없어 Holdout으로 조정하지 않습니다.
 
 ## 덱 ↔ 코드 대응

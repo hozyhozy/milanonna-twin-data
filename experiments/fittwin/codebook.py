@@ -33,7 +33,7 @@ v3 (12/04): 결과(C) 코드북 — --slot C
 출력: codebook_draft.json, labeling/1_코드북_검토.xlsx, (--apply 후) codebook.json
       --slot C: codebook_c_draft.json, labeling/1b_결과코드북_검토.xlsx, (--apply 후) codebook_c.json
 """
-import argparse, os
+import argparse, os, random
 from collections import defaultdict
 from ftcommon import (run_dir, read_jsonl, read_json, write_json, get_llm, parse_json, data_dir, DOMAINS, COMMON, SMALL, C_GROUP)
 
@@ -213,6 +213,11 @@ def write_review_form(path, draft):
         "  ② 평가어(좋다·편하다·만족스럽다)나 가치(자신감·안전·체면)가 범주가 되지 않았나.",
         "  ③ 단계가 맞나. 성질 바로 위 한 단계의 결과여야 합니다 ('자신감이 생긴다'는 너무 멉니다).",
         "  ④ 반대말이 다른 범주로 갈라지지 않았나.  ⑤ 두 범주가 같은 뜻이 아닌가.  ⑥ 여러 분야에 함께 쓸 수 있는 이름인가.",
+        "  ⑦ 이론 비교: '결과 유형' 칸에 기능적 결과(몸·생활에 직접 생기는 일: 피부가 편하다, 수정 화장을 덜 한다) 또는",
+        "     심리사회적 결과(남의 눈·기분·관계: 날씬해 보인다, 세련돼 보인다) 중 하나를 고릅니다 (Olson & Reynolds, 1983).",
+        "     둘 다 아니면 비우고 메모에 이유를 적습니다. 기능적 결과가 하나도 없거나 한쪽에 몰리면 목록을 다시 봅니다.",
+        "  ⑧ 배정을 한 번 돌린 뒤 codebook_c_check.md 를 봅니다: 포괄률(배정된 결과 비율)이 낮으면 빠진 범주를 '범주 추가'에,",
+        "     결과의 1% 미만인 범주는 삭제·합치기 후보로 봅니다 (Boughanmi et al., 2025: 포괄률 약 76%, 1% 미만 항목은 뺌).",
         "다 채우면: python3 experiments/fittwin/codebook.py --run <run> --slot C --apply 이 파일 → codebook_c.json",
         "  그다음: assign.py --slot C (결과 꼬리표 배정) → forms.py (3b_결과범주_배정_확인.xlsx 로 배정을 사람이 확인)",
     ]
@@ -231,6 +236,9 @@ def write_review_form(path, draft):
     ] if any(c.get("candidate") for cats in draft["domains"].values() for c in cats) else []) + [
         "빠진 범주가 있으면 '범주 추가' 시트에 적습니다.",
         "점검 기준: ① 평가어(좋다·아쉽다)·결과·가치가 범주가 되지 않았나 ② 반대말이 다른 범주로 갈라지지 않았나 ③ 두 범주가 같은 뜻이 아닌가",
+        "  ④ 배정을 한 번 돌린 뒤 codebook_check.md 를 봅니다: 포괄률(배정된 의견 비율)이 낮으면 빠진 범주를 '범주 추가'에,",
+        "     의견의 1% 미만인 범주는 삭제·합치기 후보로 봅니다 (Boughanmi et al., 2025: 포괄률 약 76%, 1% 미만 항목은 뺌).",
+        "  ⑤ 이론 비교: '선행연구 대응'에 같은 속성이 있는 문헌을 적습니다 (예: 의류 속성 Abraham-Murali & Littrell, 1995).",
         "다 채우면: python3 experiments/fittwin/codebook.py --run <run> --apply 이 파일",
         "소분야에 들어간 도메인: " + (", ".join(draft.get("small_domains") or []) or "없음"),
     ], 1):
@@ -239,7 +247,8 @@ def write_review_form(path, draft):
 
     ws = wb.create_sheet("범주 검토")
     cols = ["도메인", "범주 ID", "이름(초안)", "정의(초안)", "+ 쪽", "− 쪽", "예시 꼬리표", "꼬리표 수(초안 예시)",
-            "판단", "수정 이름", "수정 정의", "수정 + 쪽", "수정 − 쪽", "합칠 범주 ID", "선행연구 대응", "메모"]
+            "판단", "수정 이름", "수정 정의", "수정 + 쪽", "수정 − 쪽", "합칠 범주 ID", "선행연구 대응"] \
+        + (["결과 유형"] if is_c else []) + ["메모"]                       # v3: 결과는 이론 유형(기능적/심리사회적)도 적음
     for j, c in enumerate(cols, 1):
         x = ws.cell(1, j, c); x.font = B; x.fill = HEAD
     row = 2
@@ -250,29 +259,34 @@ def write_review_form(path, draft):
             for j, v in enumerate(vals, 1):
                 ws.cell(row, j, v).font = F
             if c.get("candidate"):
-                ws.cell(row, 16, "공통 후보: 채택하려면 판단에 '유지'").font = F
+                ws.cell(row, cols.index("메모") + 1, "공통 후보: 채택하려면 판단에 '유지'").font = F
             for j in range(9, len(cols) + 1):
                 ws.cell(row, j).fill = FILL                                # 사람이 채울 칸
             row += 1
     dv = DataValidation(type="list", formula1='"유지,수정,삭제,합치기"', allow_blank=True)
     ws.add_data_validation(dv)
     dv.add(f"I2:I{max(row, 3)}")
-    for j, w in enumerate([10, 9, 12, 30, 16, 16, 40, 8, 9, 12, 24, 14, 14, 10, 24, 20], 1):
+    if is_c:
+        dv2 = DataValidation(type="list", formula1='"기능적,심리사회적"', allow_blank=True)
+        ws.add_data_validation(dv2)
+        dv2.add(f"P2:P{max(row, 3)}")
+    for j, w in enumerate([10, 9, 12, 30, 16, 16, 40, 8, 9, 12, 24, 14, 14, 10, 24] + ([12] if is_c else []) + [20], 1):
         ws.column_dimensions[ws.cell(1, j).column_letter].width = w
     for r in ws.iter_rows(min_row=2):
         for x in r:
             x.alignment = Alignment(wrap_text=True, vertical="top")
 
     ws = wb.create_sheet("범주 추가")
-    for j, c in enumerate(["도메인", "이름", "정의", "+ 쪽", "− 쪽", "선행연구 대응", "메모"], 1):
+    add_cols = ["도메인", "이름", "정의", "+ 쪽", "− 쪽", "선행연구 대응"] + (["결과 유형"] if is_c else []) + ["메모"]
+    for j, c in enumerate(add_cols, 1):
         x = ws.cell(1, j, c); x.font = B; x.fill = HEAD
-    ex = ([C_GROUP, "(예시 — 지우고 쓰세요) 피부 부담", "제품을 쓴 뒤 피부가 받는 부담", "피부가 편하다", "피부가 자극받는다", "데이터만", ""]
+    ex = ([C_GROUP, "(예시 — 지우고 쓰세요) 피부 부담", "제품을 쓴 뒤 피부가 받는 부담", "피부가 편하다", "피부가 자극받는다", "데이터만", "기능적", ""]
           if is_c else
           ["패션", "(예시 — 지우고 쓰세요) 관리 편의", "세탁·보관이 쉬운 정도", "관리가 쉽다", "관리가 까다롭다", "Abraham-Murali & Littrell (1995)", ""])
     for j, v in enumerate(ex, 1):
         ws.cell(2, j, v).font = Font(name="Arial", size=10, italic=True, color="808080")
     for r in range(3, 30):
-        for j in range(1, 8):
+        for j in range(1, len(add_cols) + 1):
             ws.cell(r, j).fill = FILL
     wb.save(path)
 
@@ -299,7 +313,8 @@ def apply_review(path, draft):
         book[dom].append({"id": cid,
                           "name": s(r.get("수정 이름")) or c["name"], "definition": s(r.get("수정 정의")) or c.get("definition", ""),
                           "plus": s(r.get("수정 + 쪽")) or c.get("plus", ""), "minus": s(r.get("수정 − 쪽")) or c.get("minus", ""),
-                          "examples": c.get("examples", []), "literature": s(r.get("선행연구 대응"))})
+                          "examples": c.get("examples", []), "literature": s(r.get("선행연구 대응")),
+                          **({"c_type": s(r.get("결과 유형"))} if draft.get("slot") == "C" else {})})
     add = pd.read_excel(path, sheet_name="범주 추가", dtype=str)
     for i, r in add.iterrows():
         name = s(r.get("이름"))
@@ -311,12 +326,21 @@ def apply_review(path, draft):
             continue
         cid = f"{dom_code(dom)}-N{i + 1:02d}"                              # 사람이 추가한 범주
         book[dom].append({"id": cid, "name": name, "definition": s(r.get("정의")), "plus": s(r.get("+ 쪽")),
-                          "minus": s(r.get("− 쪽")), "examples": [], "literature": s(r.get("선행연구 대응"))})
+                          "minus": s(r.get("− 쪽")), "examples": [], "literature": s(r.get("선행연구 대응")),
+                          **({"c_type": s(r.get("결과 유형"))} if draft.get("slot") == "C" else {})})
     out = {"version": "v1", "reviewed": True, "domains": dict(book), "alias": alias,
            "small_domains": draft.get("small_domains", [])}
     if draft.get("slot"):
         out["slot"] = draft["slot"]                                        # 결과 코드북 표시 유지
     return out
+
+
+def sample_recs(recs, n, seed=0):
+    """초안용 표본: n발화만 무작위 (재현 가능). n=0 이거나 자료가 적으면 전체."""
+    if not n or len(recs) <= n:
+        return recs
+    print(f"초안 표본: Train 추출 {len(recs)}발화 중 {n}발화 (seed {seed})")
+    return random.Random(seed).sample(sorted(recs, key=lambda r: r["utt_id"]), n)
 
 
 def main():
@@ -328,6 +352,9 @@ def main():
     ap.add_argument("--common", action="store_true",
                     help="(선택) 여러 도메인에 되풀이되는 공통 범주 후보(G-)를 LLM이 제안. 기본은 끔 (12/03: 도메인별로만)")
     ap.add_argument("--slot", default="A", choices=["A", "C"], help="A = 속성 범주 (분야별, 기본) / C = 결과 범주 (분야 공통, v3)")
+    ap.add_argument("--sample", type=int, default=0,
+                    help="(전체 자료용) Train 추출 중 N발화만 무작위로 골라 초안을 만든다 (0=전체). Boughanmi et al. (2025)은 표본 리뷰로 목록을 만듦")
+    ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     d = run_dir(a.run)
     if a.slot == "C":                                                      # v3: 결과 코드북은 따로
@@ -339,7 +366,7 @@ def main():
         n = sum(len(v) for v in book["domains"].values())
         print(f"코드북 v1 고정: 범주 {n}개 (도메인 {len(book['domains'])}) → codebook.json. assign.py 를 다시 실행하세요.")
         return
-    recs = read_jsonl(os.path.join(d, "extract.jsonl"))
+    recs = sample_recs(read_jsonl(os.path.join(d, "extract.jsonl")), a.sample, a.seed)
     if not recs:
         raise SystemExit("extract.jsonl 이 없습니다. extract_stances.py 를 먼저 실행하세요.")
     llm = get_llm("tagger")
@@ -377,7 +404,7 @@ def main_c(a, d):
         n = sum(len(v) for v in book["domains"].values())
         print(f"결과 코드북 v1 고정: 범주 {n}개 → codebook_c.json. assign.py --slot C 를 다시 실행하세요.")
         return
-    recs = read_jsonl(os.path.join(d, "extract.jsonl"))                   # Train 추출만 (MR7)
+    recs = sample_recs(read_jsonl(os.path.join(d, "extract.jsonl")), a.sample, a.seed)   # Train 추출만 (MR7)
     if not recs:
         raise SystemExit("extract.jsonl 이 없습니다. extract_stances.py 를 먼저 실행하세요.")
     tags = collect_c(recs)

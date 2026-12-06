@@ -5,7 +5,7 @@ python3 experiments/fittwin/graph.py --run mock
 
 입장 상자 = W3C n-ary 패턴 (확장 ASQP + V, 2026-12-03): 주체(holder)·대상(topic)·전체 찬반(polarity)은 정확히 하나,
 속성 의견(opinions)은 0개 이상 — 의견마다 꼬리표·의견어·감성 하나, 속성 범주·방향 하나(T4), 결과 C는 0–1개(선택).
-가치 V는 입장마다 0–1개. 근거 발화(evidence)는 하나 이상. 상자는 사람마다 따로, 속성 범주·Schwartz 가치는 공유한다.
+가치 V는 v3 부터 결과 안에 (사슬 C → V, 의견의 V 칸), 결과와 이어지지 않는 이유만 입장에 0–1개. 근거 발화(evidence)는 하나 이상. 상자는 사람마다 따로, 속성 범주·Schwartz 가치는 공유한다.
 
 공리 (닫힌 세계: 빠진 것도 위반)
   N1 상자는 holder·topic·polarity를 정확히 하나씩 가진다 (polarity ∈ 찬성/조건부/반대)
@@ -24,6 +24,7 @@ python3 experiments/fittwin/graph.py --run mock
   N14 (보고, v3) 가치(V)의 정리된 말이 결과(C) 꼬리표를 되풀이하지 않는다 ("날씬해 보이는 것" 같은 경우 — 가치 자리에 결과를 적음)
   N15 (보고, v3) 결과(C) 꼬리표가 결과 코드북 범주에 배정되지 않았다 (대기열 queue_c.csv)
   N16 (보고, v3) 가치 이름이 Schwartz 19칸 밖이다 (예전 10칸 이름이면 호환표로 나눠 담아 계산)
+  N17 (보고, v3 사슬) 결과(C) 없이 가치가 붙은 의견 — 사슬은 A → C → V 순서여야 한다 (HVM 에서는 쓰지 않음)
 
 중간 발표판(T1–T6): 상자에 도메인·종류(대상 계층)와 A 속성 범주·방향(assign.json)을 붙인다.
 build() 는 eval_t6.py 가 Holdout 정답 입장을 같은 형식으로 만들 때도 쓴다 (관계도 graph.json 에는 Train만).
@@ -64,12 +65,16 @@ def opinions_of(s, dom, am, t2c, cm=None):
         asg = am.get(dom, {}).get(o["tag"], {})                    # 이 꼬리표의 속성 범주·방향 (T4)
         c = o.get("consequence")
         csg = (cm or {}).get(c["tag"], {}) if c else {}             # v3: 결과 꼬리표의 결과 범주·방향 (T4-C)
+        cv = (c or {}).get("value") or {}                           # v3 사슬: 이 결과가 왜 중요한가 (C → V)
         out.append({"tag": o["tag"], "phrase": o.get("phrase"), "grounded": o.get("grounded"),
                     "sentiment": SENT.get(o.get("sentiment"), 0),   # +1 / 0 / −1 (Layer 3 의 본인 평가)
                     "cat": asg.get("cat"), "dir": asg.get("dir") or 0,
                     "A": t2c["A"].get(o["tag"]),                    # 2명 승격 클래스 (비교 조건용)
                     "C_tag": c["tag"] if c else None, "C_phrase": c and c.get("phrase"),
-                    "C_cat": csg.get("cat"), "C_dir": csg.get("dir") or 0})   # 결과 범주 + 방향 (Layer 1 S_C, Layer 2 A·C)
+                    "C_cat": csg.get("cat"), "C_dir": csg.get("dir") or 0,   # 결과 범주 + 방향 (Layer 1 S_C, Layer 2 A·C)
+                    "V": [x for x in cv.get("schwartz") or [] if x != "해당 없음"],  # 사슬 가치 (HVM 의 C → V 연결)
+                    "V_words": cv.get("words"), "V_effect": cv.get("effect"), "V_evidence": cv.get("evidence"),
+                    "V_phrase": cv.get("phrase"), "V_grounded": cv.get("grounded")})
     return out
 
 
@@ -86,6 +91,11 @@ def build(recs, classes=None, amap=None, prefix="ST"):
             dom = s.get("domain", "기타")
             ops = opinions_of(s, dom, am, t2c, cm)
             asg = {"cat": ops[0]["cat"], "dir": ops[0]["dir"]} if ops else {}   # 첫 의견 (예전 칸 호환)
+            chain_v = [o for o in ops if o["V"]]                     # v3: 결과 안의 가치 (사슬)
+            box_v = list(dict.fromkeys([x for x in (v["schwartz"] if v else []) if x != "해당 없음"]
+                                       + [x for o in chain_v for x in o["V"]]))     # 상자 가치 = 입장 가치 + 사슬 가치 (S_V 가 씀)
+            ev_v = (v.get("evidence") if v else None) or (
+                "직접 진술" if any(o["V_evidence"] == "직접 진술" for o in chain_v) else "추론" if chain_v else None)
             boxes.append({
                 "id": f"{prefix}-{len(boxes) + 1:05d}",            # 상자 ID (겹치지 않게 일련번호)
                 "holder": r["person"], "topic": s["topic"], "category": s.get("category", "기타"),
@@ -96,9 +106,11 @@ def build(recs, classes=None, amap=None, prefix="ST"):
                 "score": STANCE_SCORE.get(POL2STANCE.get(pol, ""), None),   # +1 / 0 / −1 (Layer 3에서 씀)
                 "A": t2c["A"].get(a["tag"]) if a else None, "A_tag": a["tag"] if a else None,
                 "C": t2c["C"].get(c["tag"]) if c else None, "C_tag": c["tag"] if c else None,
-                "V": [x for x in (v["schwartz"] if v else []) if x != "해당 없음"],   # Schwartz 칸 (공유 클래스)
-                "V_words": v["words"] if v else None, "V_effect": v.get("effect") if v else None,
-                "V_evidence": v.get("evidence") if v else None,    # 직접 진술 / 추론 (추론은 S_V에서 0.5배)
+                "V": box_v,                                         # Schwartz 칸 (공유 클래스) — 입장 가치 + 사슬 가치
+                "V_stance": [x for x in (v["schwartz"] if v else []) if x != "해당 없음"],   # 결과와 이어지지 않는 입장 가치만
+                "V_words": (v["words"] if v else None) or (chain_v[0]["V_words"] if chain_v else None),
+                "V_effect": (v.get("effect") if v else None) or (chain_v[0]["V_effect"] if chain_v else None),
+                "V_evidence": ev_v,                                 # 직접 진술 / 추론 (추론은 S_V에서 0.5배)
                 "opinions": ops, "trigger": s.get("trigger") or s.get("topic_phrase"),
                 "evidence": [r["utt_id"]], "date": r["date"],
                 "phrases": {"topic": s.get("topic_phrase"), "A": a and a.get("phrase"), "C": c and c.get("phrase"),
@@ -117,8 +129,8 @@ def check(boxes, utt_owner, utt_split, classes=None):
     for b in boxes:
         if not b["holder"] or not b["topic"] or b["polarity"] not in POLS:
             V.append(("N1", b["id"], f"holder/topic/polarity 누락 또는 목록 밖 ({b['polarity']})"))
-        if b["V_words"] and not (1 <= len(b["V"]) <= 2):
-            V.append(("N2", b["id"], f"Schwartz 칸 {len(b['V'])}개"))
+        if b.get("V_stance") is not None and b["V_stance"] and not (1 <= len(b["V_stance"]) <= 2):
+            V.append(("N2", b["id"], f"Schwartz 칸 {len(b['V_stance'])}개"))
         if b["V_words"] and b["V_effect"] not in ("지킴", "해침"):
             V.append(("N2", b["id"], f"가치 효과 '{b['V_effect']}'"))
         if not b["evidence"]:
@@ -132,6 +144,12 @@ def check(boxes, utt_owner, utt_split, classes=None):
             if ok is False:
                 V.append(("N5", b["id"], f"{k} 구절이 원문과 다름"))
         for o in b.get("opinions") or []:                            # 의견마다
+            if o.get("V") and not (1 <= len(o["V"]) <= 2):           # v3 사슬 가치도 칸 1–2개, 효과 하나
+                V.append(("N2", b["id"], f"사슬 가치 Schwartz 칸 {len(o['V'])}개"))
+            if o.get("V") and o.get("V_effect") not in ("지킴", "해침"):
+                V.append(("N2", b["id"], f"사슬 가치 효과 '{o.get('V_effect')}'"))
+            if o.get("V") and not o["C_tag"]:
+                V.append(("N17", b["id"], f"결과 없이 사슬 가치: {o['tag']}"))
             if o["sentiment"] not in (1, 0, -1):
                 V.append(("N2", b["id"], f"감성 값 {o['sentiment']}"))
             if o["C_tag"] and any(name in o["C_tag"] for name in SCHWARTZ):
@@ -150,9 +168,10 @@ def check(boxes, utt_owner, utt_split, classes=None):
                 V.append(("N12", b["id"], f"A 꼬리표 미배정 (대기열): {o['tag']}"))
             if o["C_tag"] and not o.get("C_cat"):
                 V.append(("N15", b["id"], f"C 꼬리표 미배정 (대기열): {o['C_tag']}"))
-            if o["C_tag"] and b.get("V_words") and (o["C_tag"].replace(" ", "")[:4] in b["V_words"].replace(" ", "")
-                                                   or b["V_words"].replace(" ", "")[:4] in o["C_tag"].replace(" ", "")):
-                V.append(("N14", b["id"], f"V 말이 C를 되풀이: V '{b['V_words']}' / C '{o['C_tag']}'"))
+            vw = o.get("V_words") or b.get("V_words")               # 사슬 가치가 있으면 그것과 비교
+            if o["C_tag"] and vw and (o["C_tag"].replace(" ", "")[:4] in vw.replace(" ", "")
+                                      or vw.replace(" ", "")[:4] in o["C_tag"].replace(" ", "")):
+                V.append(("N14", b["id"], f"V 말이 C를 되풀이: V '{vw}' / C '{o['C_tag']}'"))
         for x in b["V"]:
             if x not in SCHWARTZ19:
                 V.append(("N16", b["id"], f"19칸 밖 가치 이름: {x}"))
@@ -181,19 +200,20 @@ def main():
               [[b["id"], b["holder"], b["topic"], b["kind"], b["domain"], b["polarity"], b.get("trigger") or "",
                 " | ".join(f"{o['cat'] or '미배정'}{({1: '+', -1: '−'}.get(o['dir'], ''))} · {({1: '긍정', -1: '부정', 0: '중립'}[o['sentiment']])}"
                            f" · {o['tag']}" + (f" · C {o['C_tag']} ({o.get('C_cat') or '미배정'}{({1: '+', -1: '−'}.get(o.get('C_dir'), ''))})"
-                                               if o['C_tag'] else "") for o in b["opinions"]),
+                                               if o['C_tag'] else "") + (f" → V {', '.join(o['V'])}" if o.get('V') else "")
+                           for o in b["opinions"]),
                 ", ".join(b["V"]), b["V_effect"], b["V_evidence"], ", ".join(b["evidence"])] for b in boxes])
     cnt = Counter(v[0] for v in viol)
     hard = {k: n for k, n in cnt.items() if k in ("N1", "N2", "N3", "N4", "N6", "N11", "N13")}   # 반드시 0이어야 하는 공리
     lines = ["# 공리 검사", "", f"사람 {len(persons)} · 상자 {len(boxes)}", "", "| 공리 | 위반 수 |", "|---|---|"]
     lines += [f"| {k} | {cnt.get(k, 0)} |" for k in ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "N12", "N13",
-                                                    "N14", "N15", "N16"]]
+                                                    "N14", "N15", "N16", "N17"]]
     lines += ["", "## 위반 예 (공리별 최대 5개)", ""]
     for k in sorted(cnt):
         lines += [f"- {k} {bid}: {msg}" for kk, bid, msg in viol if kk == k][:5]
     open(os.path.join(d, "check.md"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
     print(f"상자 {len(boxes)} (사람 {len(persons)}) · 필수 공리 위반 {sum(hard.values())} · 보고 항목 "
-          + ", ".join(f"{k} {cnt.get(k, 0)}" for k in ["N5", "N8", "N9", "N10", "N12", "N14", "N15", "N16"]))
+          + ", ".join(f"{k} {cnt.get(k, 0)}" for k in ["N5", "N8", "N9", "N10", "N12", "N14", "N15", "N16", "N17"]))
 
 
 if __name__ == "__main__":
