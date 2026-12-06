@@ -13,7 +13,7 @@ Layer 1  사람 유사도 Sim(P,Q) = max(λ, √(max(ε, S_C) · max(ε, S_V))) 
            근거: APT 는 결과–가치(CV) 연결을 사람 쪽 동기로 따로 잰다 (ter Hofstede et al., 1998)
 Layer 2  속성 인식 모으기 — 관련 의견의 무게 = 관련도 × Sim(P, 의견 주인)
            관련도 = 계층 관련도(같은 대상 1.0 · 같은 종류 0.5 · 같은 분야 0.25, 분야가 다르면 0)
-                    × (하한 + (1 − 하한) · A·C 겹침)
+                    × max(ε_AC, A·C 겹침)   (12/06: 예전 0.5 + 0.5·겹침 대신. 하한 ε_AC(ac_eps) 는 개발 구간에서 정함)
            A·C 겹침 = 그 의견 상자의 (A 속성 범주 + C 결과 범주) 벡터와 '질의 대상의 A·C 윤곽'의 코사인
            질의 대상의 A·C 윤곽: 이름만 있는 질의라 계층 후보 상자들의 A·C 벡터를 계층 관련도로 가중 합해 추정한다
                     (브랜드 질의(T7)처럼 제품 설명이 있으면 그 A·C 를 qprof 로 넘길 수 있다)
@@ -354,7 +354,7 @@ class TwinV3(Twin):
         """→ π(f), m(f), 빌린 비중, 반영한 의견 목록, A·C 정보.
         1) 계층 관련도로 후보를 모은다 (분야가 다르면 0, 가까운 의견 우선 규칙은 v2 와 같음)
         2) 질의 대상의 A·C 윤곽 qprof: 주어지지 않으면 후보 상자들의 A·C 벡터를 계층 관련도로 가중 합
-        3) 관련도 = 계층 관련도 × (하한 + (1 − 하한)·cos(상자 A·C, qprof))"""
+        3) 관련도 = 계층 관련도 × max(ε_AC, cos(상자 A·C, qprof))  (12/06)"""
         cand = []                                                                  # (상자, 범주, 방향, 계층 관련도)
         for b, f, d, _ in self.items:                                              # 의견 하나씩 (감성은 안 씀)
             if not borrow and b["holder"] != p:
@@ -375,11 +375,11 @@ class TwinV3(Twin):
                     qprof = qprof + b[3] * self.acv[b[0]["id"]]
             for b, *_ in cand:
                 fit[b["id"]] = cosine(self.acv[b["id"]], qprof) if np.any(qprof) else 1.0
-        floor = self.P["ac_floor"]
+        eps_ac = self.P.get("ac_eps", 0.0)
         wsum, dsum, lst = defaultdict(float), defaultdict(float), []
         own = tot = 0.0
         for b, f, d, r in cand:
-            r2 = r * (floor + (1 - floor) * fit[b["id"]]) if self.ac else r            # A·C 관련도로 다시 매김
+            r2 = r * max(eps_ac, fit[b["id"]]) if self.ac else r                     # A·C 관련도로 다시 매김 (하한 ε_AC)
             w = r2 * (1.0 if b["holder"] == p else self.sim(p, b["holder"]))           # 반영 무게 = 관련도 × Sim
             wsum[f] += w
             dsum[f] += w * d

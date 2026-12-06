@@ -17,8 +17,10 @@
   predictions_t6_dev.jsonl  고른 θ 의 MAJ · O1 · O2-HB · O2-HB-all 예측
   tune_t6_cveps.md        (--cveps-grid 를 줄 때) O3 Layer 1 요소별 하한 ε 후보별 개발 구간 macro-F1 — 보고만 하고 바꾸지 않음.
                           고른 ε 는 ftcommon.T6_PARAMS["cv_eps"] 에 적는다 (12/06)
+  tune_t6_aceps.md        (--aceps-grid 를 줄 때) O3 Layer 2 관련도 하한 ε_AC 후보별 — 같은 방식. 고른 값은 T6_PARAMS["ac_eps"]
 
 ε 후보 보기:  .venv-st/bin/python experiments/fittwin/tune_t6.py --run mid_yt --persons P01,P02 --cveps-grid 0,0.01,0.05,0.1,0.2,0.3
+ε_AC 후보:    ... --aceps-grid 0,0.05,0.1,0.2,0.3,0.5
 """
 import argparse, json, os
 from collections import defaultdict
@@ -44,6 +46,7 @@ def main():
     ap.add_argument("--hb-draws", type=int, default=1000)
     ap.add_argument("--hb-chains", type=int, default=2)
     ap.add_argument("--cveps-grid", default="", help="O3 Layer 1 요소별 하한 ε 후보 (쉼표). 주면 ε 별 개발 구간 점수표 tune_t6_cveps.md")
+    ap.add_argument("--aceps-grid", default="", help="O3 Layer 2 관련도 하한 ε_AC 후보 (쉼표). 주면 tune_t6_aceps.md")
     a = ap.parse_args()
     hbo = {"draws": a.hb_draws, "tune": a.hb_draws, "chains": a.hb_chains, "seed": 0}
     d = run_dir(a.run)
@@ -111,16 +114,25 @@ def main():
     print("\n".join(L))
     print(f"→ {os.path.join(d, 'params_t6.json')}")
     if a.cveps_grid:
-        tune_cveps(a, d, P, boxes, ts, hbo, qs, gold, grid, persons)
+        tune_eps(a.cveps_grid, "cv_eps", d, P, boxes, ts, hbo, qs, gold, grid, persons)
+    if a.aceps_grid:
+        tune_eps(a.aceps_grid, "ac_eps", d, P, boxes, ts, hbo, qs, gold, grid, persons)
 
 
-def tune_cveps(a, d, P, boxes, ts, hbo, qs, gold, grid, persons):
-    """O3 의 Layer 1 요소별 하한 ε 후보마다: θ 를 다시 고르고 개발 구간 macro-F1 을 잰다. 보고만 한다 (params 는 그대로)."""
-    egrid = sorted({float(x) for x in a.cveps_grid.split(",") if x.strip()} | {P.get("cv_eps", 0.0)})
+EPS_INFO = {  # 키 → (파일, 제목, 공식 설명)
+    "cv_eps": ("tune_t6_cveps.md", "O3 Layer 1 요소별 하한 ε", "Sim = max(λ, √(max(ε,S_C) · max(ε,S_V))) (가중치 없는 기하평균) · λ {lam}"),
+    "ac_eps": ("tune_t6_aceps.md", "O3 Layer 2 관련도 하한 ε_AC", "관련도 = 계층 관련도 × max(ε, A·C 겹침) · Layer 1 ε {cv}"),
+}
+
+
+def tune_eps(grid_s, key, d, P, boxes, ts, hbo, qs, gold, grid, persons):
+    """O3 의 하한 ε (key = cv_eps 또는 ac_eps) 후보마다: θ 를 다시 고르고 개발 구간 macro-F1 을 잰다. 보고만 한다 (params 는 그대로)."""
+    fname, title, formula = EPS_INFO[key]
+    egrid = sorted({float(x) for x in grid_s.split(",") if x.strip()} | {P.get(key, 0.0)})
     far = {q["id"] for q in qs if not q["seen"]}
     out = []
     for eps in egrid:
-        tw = TwinV3(boxes, dict(P, cv_eps=eps), ts, hb_opts=hbo)                  # HB 적합은 캐시
+        tw = TwinV3(boxes, dict(P, **{key: eps}), ts, hb_opts=hbo)                # HB 적합은 캐시
         raw = [{"cond": "O3", "mention_id": q["id"], "person": q["holder"],
                 **tw.predict(q["holder"], q["topic"], q["kind"], q["domain"], "O3")} for q in qs]
         sc = {th: summarize([dict(r, pred=cut(r["U"], th)) for r in raw], gold) for th in grid}
@@ -130,21 +142,21 @@ def tune_cveps(a, d, P, boxes, ts, hbo, qs, gold, grid, persons):
         sims = [tw.sim(p, q_) for i, p in enumerate(persons) for q_ in persons[i + 1:]]
         out.append((eps, th, sc[th]["macro_f1_all"], summarize(sub, gold)["macro_f1_all"] if sub else None,
                     float(np.mean([r.get("borrowed", 0) for r in rows])), float(np.mean(sims)) if sims else None))
-    best = max(out, key=lambda x: (round(x[2], 6), -abs(x[0] - P.get("cv_eps", 0.0))))[0]
-    L = ["# T6 개발 구간 — O3 Layer 1 요소별 하한 ε", "",
-         f"- Sim = max(λ, √(max(ε,S_C) · max(ε,S_V))) (가중치 없는 기하평균) · λ {P['lam']}",
+    best = max(out, key=lambda x: (round(x[2], 6), -abs(x[0] - P.get(key, 0.0))))[0]
+    L = [f"# T6 개발 구간 — {title}", "",
+         "- " + formula.format(lam=P["lam"], cv=P.get("cv_eps", 0)),
          f"- 사람: {', '.join(persons)} · 개발 구간 질의 {len(qs)}개 · Holdout 은 보지 않음 (MR7). ε 마다 θ 를 다시 고름",
-         f"- 지금 설정 ε = {P.get('cv_eps', 0)} (ftcommon.T6_PARAMS). 이 표는 보고만 한다. 고른 ε 는 T6_PARAMS[\"cv_eps\"] 에 적는다",
+         f"- 지금 설정 ε = {P.get(key, 0)} (ftcommon.T6_PARAMS). 이 표는 보고만 한다. 고른 ε 는 T6_PARAMS[\"{key}\"] 에 적는다",
          f"- 개발 구간 macro-F1 최대: ε = {best:g} (같으면 지금 설정에 가까운 쪽)", "",
          "| ε | 고른 θ | macro-F1 전체 | 처음 보는 대상 | 평균 빌린 비중 | 평균 Sim |", "|---|---|---|---|---|---|"]
     for eps, th, f1, f1far, bor, sm in out:
-        mark = " (지금 설정)" if abs(eps - P.get("cv_eps", 0.0)) < 1e-12 else ""
+        mark = " (지금 설정)" if abs(eps - P.get(key, 0.0)) < 1e-12 else ""
         mark += " ← 최대" if eps == best else ""
         L.append(f"| {eps:g}{mark} | {th:g} | {f1:.3f} | {'–' if f1far is None else f'{f1far:.3f}'} | {bor:.3f} | "
                  f"{'–' if sm is None else f'{sm:.3f}'} |")
-    open(os.path.join(d, "tune_t6_cveps.md"), "w", encoding="utf-8").write("\n".join(L) + "\n")
+    open(os.path.join(d, fname), "w", encoding="utf-8").write("\n".join(L) + "\n")
     print("\n" + "\n".join(L))
-    print(f"→ {os.path.join(d, 'tune_t6_cveps.md')}")
+    print(f"→ {os.path.join(d, fname)}")
 
 
 if __name__ == "__main__":

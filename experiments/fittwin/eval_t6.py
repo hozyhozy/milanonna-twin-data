@@ -239,7 +239,8 @@ def main():
         t3 = twins["O3"]
         L += ["## 사람 유사도 v3 (Layer 1, 사람 단위: 결과 C · 가치 V)", "",
               f"- 결과 범주 {len(t3.c_index)}개 · 가치 {P.get('v_level', '19')}칸 · Sim = max(λ, √(max(ε,S_C) · max(ε,S_V))) (기하평균) · "
-              f"요소별 하한 ε {P.get('cv_eps', 0)} · 하한 λ {P['lam']}", "",
+              f"요소별 하한 ε {P.get('cv_eps', 0)} · 하한 λ {P['lam']} · "
+              f"Layer 2 관련도 = 계층 × max(ε_AC, A·C 겹침), ε_AC {P.get('ac_eps', 0)}", "",
               "| P | Q | S_C | S_V | Sim |", "|---|---|---|---|---|"]
         for i, p in enumerate(persons):
             for q_ in persons[i + 1:]:
