@@ -18,6 +18,8 @@ python3 experiments/fittwin/forms.py --run mid --score-quiz 0_응시_코더1.xls
   4_추출_코딩.xlsx             T1–T2 추출 확인: 발화 원문만 보고 확장 ASQP + V 사슬을 적음 (입장 · 속성 의견 → 결과 → 가치) → --score-coding
                                (12/06) 한 세션 20발화. 결과 범주 · 사슬 가치 칸으로 연결(A→C, C→V) 일치도까지 잰다
 모델 답은 양식에 넣지 않고 labeling/_key_*.json 에 따로 둔다 (사람이 모델 답에 끌려가지 않게).
+(12/06) 사람이 채우는 양식(0 · 2 · 3 · 3b · 4)은 이미 있으면 덮어쓰지 않는다. 짝인 정답 열쇠(_key_*.json)도 그대로 둔다.
+        새 빈 양식이 필요하면 (다시 추출 · 코드북 변경 뒤) 예전 파일의 이름을 바꾸거나 옮긴 뒤 다시 실행한다.
 """
 import argparse, os, random
 from collections import Counter, defaultdict
@@ -569,26 +571,41 @@ def main():
         return score_coding(d, [f.strip() for f in a.score_coding.split(",") if f.strip()])
     persons = {x.strip() for x in a.persons.split(",") if x.strip()} or {b["holder"] for b in graph["boxes"]}
     classes, amap = load_maps(d)
-    n2 = form_gold(d, os.path.join(lab, "2_Holdout_정답_확인.xlsx"), persons, classes, amap)
-    n3 = form_assign(d, os.path.join(lab, "3_속성범주_배정_확인.xlsx"), persons, a.n_assign, a.seed)
-    recs = [r for r in read_jsonl(os.path.join(d, "extract.jsonl")) if r["person"] in persons]
-    sample = CD.sample_utterances(recs, a.per_person, a.seed)
-    write_json(os.path.join(lab, "_key_coding_sample.json"), [r["utt_id"] for r in sample])
     try:
         book_c, _ = load_book(d, "C")
     except SystemExit:                                                             # 결과 코드북이 아직 없음
         book_c = None
-    form_coding(os.path.join(lab, "4_추출_코딩.xlsx"), sample, book, book_c)
+
+    # 사람이 채우는 양식은 이미 있으면 덮어쓰지 않는다 (채운 답을 지키려고). 양식과 정답 열쇠(_key_*.json)는
+    # 짝이라서 함께 건너뛴다 — 열쇠만 새로 쓰면 남아 있는 양식과 맞지 않게 된다.
+    # 새 빈 양식이 필요하면 예전 파일의 이름을 바꾸거나 옮긴 뒤 다시 실행한다.
+    def keep(name, key):
+        if not os.path.exists(os.path.join(lab, name)):
+            return None
+        if key and not os.path.exists(os.path.join(lab, key)):
+            return f"{name[:-5]} 이미 있음 (덮어쓰지 않음, 주의: 정답 열쇠 {key} 가 없어 채점할 수 없음)"
+        return f"{name[:-5]} 이미 있음 (덮어쓰지 않음)"
+
+    f2, f3, f4 = "2_Holdout_정답_확인.xlsx", "3_속성범주_배정_확인.xlsx", "4_추출_코딩.xlsx"
+    msg2 = keep(f2, "_key_gold.json") or f"{f2[:-5]} {form_gold(d, os.path.join(lab, f2), persons, classes, amap)}줄"
+    msg3 = keep(f3, "_key_assign.json") or f"{f3[:-5]} {form_assign(d, os.path.join(lab, f3), persons, a.n_assign, a.seed)}줄"
+    msg4 = keep(f4, "_key_coding_sample.json")
+    if not msg4:
+        recs = [r for r in read_jsonl(os.path.join(d, "extract.jsonl")) if r["person"] in persons]
+        sample = CD.sample_utterances(recs, a.per_person, a.seed)
+        write_json(os.path.join(lab, "_key_coding_sample.json"), [r["utt_id"] for r in sample])
+        form_coding(os.path.join(lab, f4), sample, book, book_c)
+        msg4 = f"{f4[:-5]} {len(sample)}발화"
     msg0 = form_quiz(lab, graph, book, book_c, persons, a.seed)
     p3b = os.path.join(lab, "3b_결과범주_배정_확인.xlsx")
     if not os.path.exists(os.path.join(d, "assign_c.json")):
         msg3b = "3b 없음 (assign.py --slot C 를 먼저)"
-    elif os.path.exists(p3b):                                                      # 사람이 채운 표를 지키려고 덮어쓰지 않음
-        msg3b = "3b 이미 있음 (덮어쓰지 않음)"
     else:
-        msg3b = f"3b_결과범주_배정_확인 {form_assign_c(d, p3b, persons, a.n_assign_c, a.seed)}줄"
-    print(f"양식: {msg0} · 2_Holdout_정답_확인 {n2}줄 · 3_속성범주_배정_확인 {n3}줄 · {msg3b} · 4_추출_코딩 {len(sample)}발화 → {lab}\n"
-          f"(1_코드북_검토.xlsx · 1b_결과코드북_검토.xlsx 는 codebook.py 가 만듦)")
+        msg3b = keep("3b_결과범주_배정_확인.xlsx", "_key_assign_c.json") or \
+            f"3b_결과범주_배정_확인 {form_assign_c(d, p3b, persons, a.n_assign_c, a.seed)}줄"
+    print(f"양식: {msg0} · {msg2} · {msg3} · {msg3b} · {msg4} → {lab}\n"
+          f"(1_코드북_검토.xlsx · 1b_결과코드북_검토.xlsx 는 codebook.py 가 만듦. "
+          f"이미 있는 양식은 그대로 둠 — 새 빈 양식이 필요하면 예전 파일 이름을 바꾸고 다시 실행)")
 
 
 if __name__ == "__main__":

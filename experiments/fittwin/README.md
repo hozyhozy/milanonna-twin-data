@@ -46,7 +46,7 @@ python3 experiments/fittwin/forms.py --run mid --score-assign 3_속성범주_배
 python3 experiments/fittwin/forms.py --run mid --score-coding 4_추출_코딩_코더1.xlsx,4_추출_코딩_코더2.xlsx
 ```
 
-사람 라벨링 (양식은 `experiments/runs/fittwin/<run>/labeling/`, 로컬 전용)
+사람 라벨링 (양식은 `experiments/runs/fittwin/<run>/labeling/`, 로컬 전용). 양식 0 · 2 · 3 · 3b · 4 는 **이미 있으면 덮어쓰지 않습니다** (채운 답 보호, 정답 열쇠 `_key_*.json` 도 그대로). 다시 추출하거나 코드북을 바꾼 뒤 새 빈 양식이 필요하면 예전 파일 이름을 바꾸고 다시 실행합니다.
 
 | 양식 | 무엇을 | 왜 | 양 (P01·P02) |
 |---|---|---|---|
