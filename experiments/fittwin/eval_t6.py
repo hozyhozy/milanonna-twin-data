@@ -21,7 +21,7 @@ python3 experiments/fittwin/eval_t6.py --run mid --gold-check labeling/2_Holdout
   - Layer 3 HB 적합 점검: R̂ 최대 · 발산 수 · σ_e, 속성별 μ·σ·κ (사람 수가 적으면 사전분포 영향이 큼)
   - v3 (12/04): O3 와 제거 실험(O3-noV·noC·noAC·L3mu·V4), O3 − (각 조건) 부트스트랩,
     본인 경험 단계별 macro-F1 (① 같은 대상을 말해 봄 ② 같은 종류만 ③ 같은 분야의 다른 물건만 ④ 그 분야를 말한 적 없음),
-    Layer 1 v3 가중치 민감도 (w_C = 0 … 1, w_V = 1 − w_C), 사람 단위 S_C·S_V·Sim 표, 결과(C) 범주가 붙은 의견 비율
+    사람 단위 S_C·S_V·Sim 표 (v3 Sim 은 가중치 없는 기하평균이라 가중치 민감도 표가 없음), 결과(C) 범주가 붙은 의견 비율
 
 파라미터: run 폴더에 params_t6.json(tune_t6.py, 개발 구간에서 고른 θ)이 있으면 그 θ, 없으면 T6_PARAMS 기본값
 
@@ -32,7 +32,7 @@ from collections import defaultdict
 import numpy as np
 from ftcommon import (run_dir, read_jsonl, read_json, write_jsonl, write_csv, T6_PARAMS, POL2STANCE, STANCES)
 from graph import build, load_maps
-from infer_t6 import Twin, TwinV3, TextSim, majority, make_twins, CONDS, DEFAULT_CONDS, V3_CONDS
+from infer_t6 import Twin, TextSim, majority, make_twins, CONDS, DEFAULT_CONDS, V3_CONDS
 from metrics import summarize, paired_bootstrap, macro_f1
 
 
@@ -86,8 +86,6 @@ def main():
     ap.add_argument("--hb-chains", type=int, default=2)
     ap.add_argument("--w-grid", default="0,0.25,0.5,0.75,1",
                     help="v2 Layer 1 가중치 민감도: 쉼표로 w_A 값들 (w_V = 1 − w_A). 빈 문자열이면 건너뜀")
-    ap.add_argument("--wcv-grid", default="0,0.25,0.5,0.75,1",
-                    help="v3 Layer 1 가중치 민감도: 쉼표로 w_C 값들 (w_V = 1 − w_C). 빈 문자열이면 건너뜀")
     a = ap.parse_args()
     hbo = {"draws": a.hb_draws, "tune": a.hb_draws, "chains": a.hb_chains, "seed": 0}   # HB 표집 설정
     d = run_dir(a.run)
@@ -214,24 +212,6 @@ def main():
             wrows.append([wa, round(1 - wa, 6)] + [round(f1[k]["macro_f1_all"], 4) if f1[k] else "" for k, _ in groups]
                          + [round(al["coverage"], 4), round(al["acc_answered"], 4), round(bor, 4)])
         L.append("")
-    cgrid = [float(x) for x in a.wcv_grid.split(",") if x.strip()] if a.wcv_grid else []
-    if cgrid and "O3" in conds:                                                     # v3 Layer 1 가중치 민감도 (고르지 않고 전부 보고)
-        L += ["## v3 Layer 1 가중치 민감도 (O3, w_V = 1 − w_C)", "",
-              f"- 미리 정한 값은 w_C = {P['w_cv'][0]} (동일 가중, 사전 근거 없음). 고르지 않고 전부 보고 (MR7)", "",
-              "| w_C | w_V | macro-F1 전체 | 처음 보는 대상 | ③·④ 단계 | 평균 빌린 비중 |", "|---|---|---|---|---|---|"]
-        for wc in cgrid:
-            tw3 = TwinV3(boxes, dict(P, w_cv=[wc, round(1 - wc, 6)]), ts, hb_opts=hbo)   # HB 적합은 캐시
-            rows = [{"cond": "O3", "mention_id": q["id"], "person": q["holder"],
-                     **tw3.predict(q["holder"], q["topic"], q["kind"], q["domain"], "O3")} for q in qs]
-            f1 = {}
-            for name, f in [("전체", lambda q: True), ("처음", lambda q: not q["seen"]), ("먼", lambda q: q["level"] in ("③", "④"))]:
-                ids = {q["id"] for q in qs if f(q)}
-                sub = [r for r in rows if r["mention_id"] in ids]
-                f1[name] = f"{summarize(sub, gold)['macro_f1_all']:.3f}" if sub else "–"
-            bor = float(np.mean([r.get("borrowed", 0) for r in rows])) if rows else 0.0
-            mark = " (미리 정함)" if abs(wc - P["w_cv"][0]) < 1e-9 else ""
-            L.append(f"| {wc:g}{mark} | {1 - wc:g} | {f1['전체']} | {f1['처음']} | {f1['먼']} | {bor:.3f} |")
-        L.append("")
     hrows = []
     hb_tw = next((twins[c] for c in ["O2-HB", "O3", "O3-L3mu"] + list(twins) if c in twins and c != "O2-HB-flat"), None)
     if hb_tw is not None and any(c in conds for c in ["O2-HB", "O2-HB-Vonly", "O2-HB-Aonly"] + V3_CONDS):   # Layer 3 HB 적합 점검
@@ -258,7 +238,8 @@ def main():
     if "O3" in twins:                                                               # v3 사람 유사도 (분야와 상관없는 사람 단위)
         t3 = twins["O3"]
         L += ["## 사람 유사도 v3 (Layer 1, 사람 단위: 결과 C · 가치 V)", "",
-              f"- 결과 범주 {len(t3.c_index)}개 · 가치 {P.get('v_level', '19')}칸 · w_C {P['w_cv'][0]} / w_V {P['w_cv'][1]} · 하한 λ {P['lam']}", "",
+              f"- 결과 범주 {len(t3.c_index)}개 · 가치 {P.get('v_level', '19')}칸 · Sim = max(λ, √(max(ε,S_C) · max(ε,S_V))) (기하평균) · "
+              f"요소별 하한 ε {P.get('cv_eps', 0)} · 하한 λ {P['lam']}", "",
               "| P | Q | S_C | S_V | Sim |", "|---|---|---|---|---|"]
         for i, p in enumerate(persons):
             for q_ in persons[i + 1:]:

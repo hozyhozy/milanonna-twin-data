@@ -5,7 +5,9 @@
 
 ================ v3 설계 (12/04, 조건 O3) — 수단–목적 사슬의 세 칸을 층마다 하나씩 ================
 Stage 0  질의 대상을 계층에 놓기: 대상 → 종류 → 분야. 이름 비교에만 임베딩(e5)을 쓴다 (대상 ≥ 0.92, 종류 ≥ 0.90).
-Layer 1  사람 유사도 Sim(P,Q) = max(λ, w_C·S_C + w_V·S_V)  — 분야와 상관없는 사람 단위 값
+Layer 1  사람 유사도 Sim(P,Q) = max(λ, √(max(ε, S_C) · max(ε, S_V)))  — 분야와 상관없는 사람 단위 값
+           (12/06: 가중합 0.5·S_C + 0.5·S_V → 가중치 없는 기하평균. 결과·가치가 둘 다 닮아야 높다.
+            요소별 하한 ε(cv_eps) 는 한쪽이 0 일 때 전체가 0 이 되는 것을 막는다. ε 는 개발 구간에서 정함)
            S_C = 결과(C) 범주 언급 분포의 코사인: 같은 결과를 생각하며 물건을 보나 (결과는 분야를 넘어 같은 말이 나옴)
            S_V = Schwartz 19칸 가치 언급 분포의 코사인 (찬반 무관, 추론 가치 0.5배)
            근거: APT 는 결과–가치(CV) 연결을 사람 쪽 동기로 따로 잰다 (ter Hofstede et al., 1998)
@@ -334,14 +336,16 @@ class TwinV3(Twin):
         return s_c, s_v
 
     def sim(self, p, q, dom=None):
-        """Sim(P,Q) = max(λ, w_C·S_C + w_V·S_V). dom 은 받기만 하고 쓰지 않는다 (v2 와 같은 호출 모양)."""
+        """Sim(P,Q) = max(λ, √(max(ε,S_C) · max(ε,S_V))) — 기하평균 (12/06). dom 은 받기만 하고 쓰지 않는다.
+        O3-noV / O3-noC 는 한쪽 코사인만 그대로 쓴다 (ε 없음)."""
         if p == q:
             return 1.0
         key = (min(p, q), max(p, q))
         if key not in self._sim3:
             s_c, s_v = self.parts3(p, q)
-            w_c, w_v = self.P["w_cv"]
-            s = s_c if self.sim_mode3 == "C" else s_v if self.sim_mode3 == "V" else w_c * s_c + w_v * s_v
+            eps = self.P.get("cv_eps", 0.0)
+            s = s_c if self.sim_mode3 == "C" else s_v if self.sim_mode3 == "V" else \
+                float(np.sqrt(max(eps, s_c) * max(eps, s_v)))                      # 기하평균 + 요소별 하한 ε
             self._sim3[key] = max(self.P["lam"], s)                                # 하한 λ
         return self._sim3[key]
 

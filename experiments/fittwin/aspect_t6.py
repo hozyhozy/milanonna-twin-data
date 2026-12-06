@@ -176,6 +176,9 @@ class Assigner:
         for t, ex in c_pairs:
             if t and not self.c(t):
                 need_c.setdefault(t, ex)
+        if need_c and not any(os.path.exists(os.path.join(self.d, f)) for f in ("codebook_c.json", "codebook_c_draft.json")):
+            print(f"[경고] 결과 코드북(codebook.py --slot C)이 없어 결과 꼬리표 {len(need_c)}개를 배정하지 않음 → ④·⑤ 수준은 해석하지 않음")
+            need_c = {}                                                               # 속성(A) 배정은 계속한다
         if not need_a and not need_c:
             return 0
         try:
