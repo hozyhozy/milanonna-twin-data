@@ -30,6 +30,7 @@ CLAUDE_RELAY=<폴더> .venv-st/bin/python experiments/fittwin/llm_m_t6.py --run 
 
 출력 (run 폴더): llm_m_t6.md · llm_m_t6.csv · llm_m_t6_holdout.md · llm_m_values(_holdout).json · llm_m_U(_holdout).json
                  llm_m_delta.json (δ̂, μ_f, σ_f, κ_f) · llm_m_cache.json (물은 값, null 포함)
+                 llm_m_terms(_holdout).json (질의별 [속성, π, m, β̂] — O3 · O3+LLMm+δ개인)
 """
 import argparse, csv, json, os, sys
 from collections import defaultdict, Counter
@@ -190,6 +191,8 @@ def main():
     CONDS = ["O3", "O3+δ", "O3+LLMm", "O3+LLMm+δ", "O3+LLMm+δ개인"]
     clip = lambda x: max(-1.0, min(1.0, x))                                         # noqa: E731
     Us = {c: {} for c in CONDS}
+    TERMS = ("O3", "O3+LLMm+δ개인")                                                 # 속성별 기여를 남길 조건 (부정 가중 실험 neg_weight_t6.py 용)
+    Ts = {c: {} for c in TERMS}
     used_llm = Counter()
     for q in qs:
         pi, m = votes[q["id"]]
@@ -209,9 +212,13 @@ def main():
                   "O3+LLMm+δ개인": clip((ml if ml is not None else m[f]) + dp)}
             for c in CONDS:
                 U[c] += w * mm[c] * bh
+            for c in TERMS:
+                Ts[c].setdefault(q["id"], []).append([f, round(w, 5), round(mm[c], 4), round(bh, 4)])
         for c in CONDS:
             Us[c][q["id"]] = U[c]
     json.dump({"gold": gold, "U": Us}, open(os.path.join(d, f"llm_m_U{sfx}.json"), "w", encoding="utf-8"), ensure_ascii=False)
+    json.dump({"gold": gold, "terms": Ts, "person": {q["id"]: q["holder"] for q in qs}},                  # 질의 → [속성, π, m, β̂]
+              open(os.path.join(d, f"llm_m_terms{sfx}.json"), "w", encoding="utf-8"), ensure_ascii=False)
     if HO:
         return holdout_report(d, gold, Us, CONDS, dev, len(mllm), nask, used_llm)
     rows = {c: [{"mention_id": i, "pred": cut(u, th), "confidence": "답"} for i, u in Us[c].items()] for c in CONDS}
