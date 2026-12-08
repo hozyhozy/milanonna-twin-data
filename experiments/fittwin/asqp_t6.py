@@ -59,6 +59,8 @@ def main():
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--llm", action="store_true",
                     help="LLM 기준선(asqp_llm_t6.py 의 predictions_asqp_llm.jsonl)을 표에 넣고 asqp_t6_llm.md 로 쓴다")
+    ap.add_argument("--dump", action="store_true",
+                    help="질의별 (범주, 감성) 답을 asqp_rows_t6.jsonl 로 쓴다 (보고서 예시용). md 가 이미 있으면 md 는 그대로 둔다")
     ap.add_argument("--o3llm", action="store_true",
                     help="--llm 에 더해 온톨로지→LLM(asqp_o3llm_t6.py 의 predictions_asqp_o3llm.jsonl)도 넣고 asqp_t6_o3llm.md 로 쓴다")
     a = ap.parse_args()
@@ -74,7 +76,7 @@ def main():
             for x in read_jsonl(os.path.join(d, "predictions_asqp_o3llm.jsonl")):
                 LP[x["cond"]][x["mention_id"]] = x
     LLM = list(LP)
-    if os.path.exists(out) and not a.force:
+    if os.path.exists(out) and not a.force and not a.dump:
         raise SystemExit(f"이미 있음 (덮어쓰지 않음, --force): {out}")
     cb = json.load(open(os.path.join(d, "codebook.json"), encoding="utf-8"))
     kind = {}
@@ -199,6 +201,22 @@ def main():
         CMs, SMs = CM + lm, SENT_M + lm
         kb = {**kbest, **{c: 3 for c in lm}}
         TRI = [("기준", "B-분야", "늘 좋다"), ("사람", "B-사람", "사람 평균")] + [(c, c, c) for c in lm] + [("O3", "O3-π", "O3 (m×β̂)")]
+        if a.dump and name == "전체":                                                 # 질의별 답 (LLM 답은 predictions 파일에 따로 있음)
+            dump = []
+            for q in qs:
+                pi, mm = model(q)[0], model(q)[1]
+                o3c = sorted(cats_pred(q, "O3-π", kb["O3-π"]), key=lambda f: -pi.get(f, 0))
+                dump.append({"id": q["id"],
+                             "gold": [[o["cat"], o["sentiment"]] for o in gold_ops(q) if o.get("sentiment") in (1, -1)],
+                             "기준": [[f, sent_pred(q, f, "늘 좋다")] for f in sorted(cats_pred(q, "B-분야", kb["B-분야"]))],
+                             "사람": [[f, sent_pred(q, f, "사람 평균")] for f in sorted(cats_pred(q, "B-사람", kb["B-사람"]))],
+                             "O3": [[f, sent_pred(q, f, "O3 (m×β̂)"), round(pi.get(f, 0), 3),
+                                     None if mm.get(f) is None else round(mm[f], 3),
+                                     None if beta(q, f) is None else round(beta(q, f), 3)] for f in o3c]})
+            with open(os.path.join(d, "asqp_rows_t6.jsonl"), "w", encoding="utf-8") as fh:
+                for r in dump:
+                    fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+            print("→", os.path.join(d, "asqp_rows_t6.jsonl"), len(dump))
         L += [f"## {name} (질의 {len(qs)})", "", "### ① 무엇을 말할까 — A 범주 집합", "",
               "| 방법 | k | P | R | F1 |", "|---|---|---|---|---|"]
         for meth in CMs:
@@ -278,6 +296,9 @@ def main():
             lo, hi = bs[int(0.025 * len(bs))], bs[int(0.975 * len(bs)) - 1]
             L.append(f"| {met} | {lab} | {base:+.3f} | [{lo:+.3f}, {hi:+.3f}] |")
         L.append("")
+    if a.dump and os.path.exists(out) and not a.force:
+        print("md 는 이미 있어 그대로 둠:", out)
+        return
     open(out, "w", encoding="utf-8").write("\n".join(L) + "\n")
     print("→", out)
 
