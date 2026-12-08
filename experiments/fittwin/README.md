@@ -29,7 +29,7 @@
 
 가중치 민감도: `eval_t6.py` 가 Layer 1 가중치 w_A = 0, 0.25, 0.5, 0.75, 1 의 O2-HB 결과를 고르지 않고 전부 표로 냄(`--w-grid`, `sens_w_t6.csv`). 인터뷰 자료에는 개발 구간이 없어 0.5/0.5 를 미리 정했기 때문.
 
-비교 조건: MAJ(본인 최다 찬반) · O1(본인 것만) · **O2-HB(제안)** · O2-simprior(12/03 이전 Layer 3: 사전값 = Sim 가중 닮은 사람 평균, κ 고정) · O2-HB-all(Layer 2 에서 먼 의견까지 전부 반영, 12/03 이전) · O2-HB-Vsigned(가치 분포를 찬반 × 효과 부호로, 12/03 이전 방식) · O2-HB-Vonly(유사도를 가치로만) · O2-HB-Aonly(유사도를 속성 일치로만, V 기여 확인) · O2-HB-flat(범주 대신 임베딩 군집) · O2-pol(남의 찬반을 그대로, 대조군) · O2-HB-class(`--with-class`, 2명 승격 클래스).
+비교 조건: MAJ(본인 최다 찬반) · O1(본인 것만) · O2-HB(v2, 12/03) · **O3(주 조건, 12/06)** · O2-simprior(12/03 이전 Layer 3: 사전값 = Sim 가중 닮은 사람 평균, κ 고정) · O2-HB-all(Layer 2 에서 먼 의견까지 전부 반영, 12/03 이전) · O2-HB-Vsigned(가치 분포를 찬반 × 효과 부호로, 12/03 이전 방식) · O2-HB-Vonly(유사도를 가치로만) · O2-HB-Aonly(유사도를 속성 일치로만, V 기여 확인) · O2-HB-flat(범주 대신 임베딩 군집) · O2-pol(남의 찬반을 그대로, 대조군) · O2-HB-class(`--with-class`, 2명 승격 클래스).
 파일럿의 O2(남의 상자 문장을 프롬프트에 넣음)는 `experiments/ontology` 결과를 그대로 인용합니다.
 
 ```bash
@@ -192,7 +192,7 @@ MOCK_LLM=1 EMBED_ALLOW_TFIDF=1 python3 experiments/fittwin/run_all.py --run mock
 | `lam` | 0.05 | 사람 유사도 하한 λ |
 | `infer_v_weight` | 0.5 | 추론된 가치의 무게 |
 | `k` | 20 | Layer 2 표를 받는 상위 상자 수 |
-| `kappa` | 2 | Layer 3 당기는 강도 κ: β̂ = (n·평균 + κ·본인 평균)/(n + κ) |
+| `kappa` | 2 | 고정 κ (O2-simprior 등 12/03 이전 조건만 씀): β̂ = (n·본인 평균 + κ·사전값)/(n + κ). O2-HB·O3 는 이 값을 쓰지 않고 HB 가 속성마다 κ_f = σ_e²/σ_f² 를 추정 (as5: 128 속성, 0.86–73, 중앙값 3.9) |
 | `theta` | 0.25 | 입장 임계값 θ |
 | `c_lo`, `c_hi` | 0.3, 0.6 | 확신: c < c_lo 보류, c ≥ c_hi 답, 사이는 단서 |
 

@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FitTwin 전체 흐름</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&family=Noto+Sans+KR:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: 연구 방법 참고 문서. 차분하고 정확하게
+   IDEA 과학 도판: 큰 노선도 한 장에 단계마다 설명 칸, 아래에 움직이는 계산 도판
+   PICTURE 13단계 노선도(세 구역 색면), 누르면 오른쪽 칸에 STE 절차. 아래에 O3 Layer 계산기
+   COLOUR 흰 바탕, 먹 #10131a, 온톨로지 = 프러시안 #0b4f8a, Layer = 카민 #c1121f; 밤 #0f1217
+   TYPE Literata 600 제목 + Noto Sans KR 본문
+   LAYOUT 노트북: 노선도 | 설명 칸(고정). 720px: 같은 두 칸. 휴대폰: 제목, 노선도, 설명 순서 */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1217);--ink:light-dark(#10131a,#e8eaf0);--mute:light-dark(#5a6070,#9aa1b2);--rule:light-dark(#dfe2e8,#272c36);--soft:light-dark(#f4f6f9,#171b23);--pru:light-dark(#0b4f8a,#6fb0ee);--car:light-dark(#c1121f,#ff6b72);--pruF:light-dark(#e8f0f8,#12233a);--carF:light-dark(#fbeaea,#3a1418);--greyF:light-dark(#f0f1f4,#1c2029)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans KR",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Literata,"Noto Serif KR",Georgia,serif;font-weight:600;letter-spacing:-.02em;line-height:1.1;margin:0}
+h1{font-size:clamp(32px,5vw,48px);text-wrap:balance}
+h2{font-size:clamp(24px,3.2vw,32px);margin-bottom:8px}
+h3{font-size:19px;margin:0 0 6px}
+p{margin:0 0 10px;max-width:68ch}
+code{font-family:ui-monospace,Menlo,monospace;font-size:.88em;overflow-wrap:anywhere;background:var(--soft);padding:1px 5px;border-radius:4px}
+.band{padding:clamp(24px,4vw,52px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.lede{color:var(--mute);margin-top:12px;font-size:17px}
+nav.scroll{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);border-bottom:1px solid var(--rule);background:var(--bg)}
+nav.scroll a{flex:none;color:var(--ink);text-decoration:none;padding:6px 12px;border-radius:999px;border:1px solid var(--rule);font-size:14px}
+nav.scroll a:hover{border-color:var(--pru)}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+.first{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:24px;margin-top:22px;align-items:start}
+.zone{border-radius:10px;padding:14px 14px 6px;margin-bottom:12px}
+.zone.onto{background:var(--pruF)}.zone.layer{background:var(--carF)}.zone.cmp{background:var(--greyF)}
+.zone h3{font-size:16px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.zone h3 span{font-family:"Noto Sans KR",sans-serif;font-weight:400;font-size:13px;color:var(--mute)}
+.route{list-style:none;margin:10px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:10px 8px}
+.st{position:relative}
+.st::before{content:"";position:absolute;top:22px;left:-8px;right:0;height:3px;background:currentColor;opacity:.25}
+.st:first-child::before{left:50%}
+.onto .st{color:var(--pru)}.layer .st{color:var(--car)}.cmp .st{color:var(--mute)}
+.st button{position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;width:100%;min-height:44px;background:none;border:0;padding:0 2px 8px;color:var(--ink);font:inherit;cursor:pointer;text-align:center}
+.dot{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:var(--bg);border:3px solid currentColor;font-weight:600;font-size:14px;color:var(--ink);transition:transform .15s}
+.onto .dot{border-color:var(--pru)}.layer .dot{border-color:var(--car)}.cmp .dot{border-color:var(--mute)}
+.pair{display:flex;gap:3px}.pair .dot{width:38px;height:38px;font-size:12px}
+.nm{font-size:14px;line-height:1.3;font-weight:600}
+.fl{font-size:13px;color:var(--mute);line-height:1.25;overflow-wrap:anywhere}
+.api{font-size:13px;line-height:1;padding:3px 6px;border-radius:4px;background:var(--car);color:#fff}
+.api.cl{background:var(--bg);color:var(--pru);border:1px solid var(--pru)}
+.rqg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:16px}
+.rqc{border:1px solid var(--rule);border-radius:10px;padding:16px;background:var(--bg)}
+.rqc h3{font-size:22px}.rqc .q{font-weight:600;margin:6px 0 10px}
+.rqc .meta{margin-top:6px}
+.verdict{display:inline-block;font-size:13px;padding:2px 8px;border-radius:999px;border:1px solid var(--rule);white-space:nowrap}
+.verdict.y{border-color:var(--pru);color:var(--pru)}.verdict.n{border-color:var(--car);color:var(--car)}
+.rqt td:nth-child(1){min-width:11em}.rqt td:nth-child(3),.rqt td:nth-child(4){font-variant-numeric:tabular-nums;min-width:9em}
+.purpose{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;margin-top:10px}
+@media(max-width:899px){.rqg,.purpose{grid-template-columns:minmax(0,1fr)}}
+.st button[aria-pressed=true] .dot{background:currentColor;color:var(--bg);transform:scale(1.08)}
+.onto .st button[aria-pressed=true] .dot{background:var(--pru)}.layer .st button[aria-pressed=true] .dot{background:var(--car)}.cmp .st button[aria-pressed=true] .dot{background:var(--mute)}
+.st.dim{opacity:.28}
+.st button:focus-visible,.chip:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--pru);outline-offset:2px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:16px}
+.chip{min-height:44px;padding:0 14px;border-radius:999px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);font:inherit;font-size:14px;cursor:pointer}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.panel{border:1px solid var(--rule);border-radius:10px;padding:18px;background:var(--bg)}
+@media(min-width:900px){.panel{position:sticky;top:64px}}
+.panel .tag{font-size:13px;color:var(--mute)}
+.panel ol{padding-left:22px;margin:8px 0}.panel li{margin-bottom:4px}
+.warn{border-left:3px solid var(--car);padding:6px 10px;background:var(--carF);margin:8px 0;font-size:15px}
+.meta{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;font-size:14px;margin-top:10px}
+.meta dt{color:var(--mute)}.meta dd{margin:0}
+.link{color:var(--pru);background:none;border:0;padding:0;font:inherit;text-decoration:underline;cursor:pointer;min-height:auto}
+section{border-top:1px solid var(--rule)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;align-items:start}
+.tree,.tree ul{list-style:none;margin:0;padding-left:20px}
+.tree{padding-left:0}
+.tree li{position:relative;margin:4px 0}
+.tree ul li::before{content:"";position:absolute;left:-14px;top:0;bottom:50%;width:10px;border-left:1px solid var(--rule);border-bottom:1px solid var(--rule)}
+.node{min-height:40px;width:100%;text-align:left;padding:6px 10px;border:1px solid var(--rule);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit;font-size:15px;cursor:pointer}
+.node b{font-weight:600}.node small{color:var(--mute);font-size:13px;margin-left:6px}
+.node[aria-pressed=true]{border-color:var(--pru);background:var(--pruF)}
+.node.c{border-left:4px solid var(--car)}.node.a{border-left:4px solid var(--pru)}
+.calc{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:16px}
+.card{border:1px solid var(--rule);border-radius:10px;padding:14px;background:var(--bg)}
+.card h3 span{color:var(--car)}
+.rng{display:grid;grid-template-columns:7.2em minmax(0,1fr) 3.2em;gap:8px;align-items:center;font-size:14px;margin:6px 0}
+.rng output{text-align:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;height:28px;accent-color:var(--car)}
+select,input[type=number]{font:inherit;font-size:16px;padding:4px 6px;border:1px solid var(--rule);border-radius:6px;background:var(--bg);color:var(--ink);min-height:36px}
+.bar{height:8px;border-radius:4px;background:var(--soft);overflow:hidden;margin-top:2px}.bar i{display:block;height:100%;background:var(--car)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:6px 8px;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}
+th{font-weight:600;color:var(--mute);font-size:13px}
+td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.off td{opacity:.4;text-decoration:line-through}
+.result{display:grid;grid-template-columns:repeat(auto-fit,minmax(9em,1fr));gap:12px;margin-top:16px;padding:16px;border-radius:10px;background:var(--carF)}
+.result div{font-size:13px;color:var(--mute)}
+.result strong{display:block;font-family:Literata,serif;font-size:clamp(26px,4vw,40px);color:var(--ink);line-height:1.1;font-variant-numeric:tabular-nums}
+.modes{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.note{font-size:13px;color:var(--mute)}
+.rules{counter-reset:r;list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(16em,1fr));gap:10px}
+.rules li{border:1px solid var(--rule);border-radius:8px;padding:12px}
+.rules b{display:block}
+#gq{width:100%;max-width:420px;font-size:16px;padding:10px 12px;border:1px solid var(--rule);border-radius:8px;background:var(--bg);color:var(--ink);margin:6px 0 10px}
+pre{background:var(--soft);padding:14px;border-radius:8px;font-size:13px;line-height:1.5;overflow-x:auto}
+.copy{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);font:inherit;cursor:pointer}
+footer{font-size:13px;color:var(--mute)}
+@media(max-width:899px){.calc{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:720px){.first,.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:720px){.rqt thead{display:none}.rqt tr{display:grid;padding-block:8px}.rqt td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.rqt td::before{content:attr(data-l);color:var(--mute);flex:none}}
+@media(max-width:600px){.route{grid-template-columns:repeat(3,minmax(0,1fr))}table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.stack td::before{content:attr(data-l);color:var(--mute);flex:none}}
+@media(prefers-reduced-motion:reduce){.dot{transition:none}}
+</style>
+</head>
+<body>
+<header class="band wrap" id="top">
+  <h1>FitTwin 전체 흐름: 온톨로지 구성과 Layer 구성</h1>
+  <p class="lede">목적: 브랜드가 협업 전에 볼 수 없는 인플루언서의 판단 근거를 공개 발화에서 꺼낸다. 자막을 입장 상자(A→C→V) 온톨로지로 만들고, 세 Layer 로 처음 보는 대상의 찬반을 예측한다. 단계를 누르면 STE 절차와 그 단계가 답하는 연구 질문(RQ)이 열린다. <a class="link" href="#rq">연구 목적 · RQ 보기</a></p>
+  <div class="chips" role="group" aria-label="단계 거르기">
+    <button class="chip" data-f="all" aria-pressed="true">모든 단계</button>
+    <button class="chip" data-f="api" aria-pressed="false">DeepSeek 를 부르는 단계</button>
+    <button class="chip" data-f="claude" aria-pressed="false">Claude 가 하는 단계</button>
+    <button class="chip" data-f="free" aria-pressed="false">스크립트만 도는 단계</button>
+  </div>
+  <div class="first">
+    <div id="map"></div>
+    <aside class="panel" id="panel" aria-live="polite"></aside>
+  </div>
+</header>
+<nav class="scroll" aria-label="문서 안 이동">
+  <a href="#rq">연구 목적 · RQ</a><a href="#box">입장 상자</a><a href="#layers">Layer 계산기</a><a href="#conds">비교 조건</a><a href="#rules">공통 규칙</a><a href="#terms">용어</a><a href="#cmds">실행 순서</a>
+</nav>
+
+<section class="band" id="rq"><div class="wrap">
+  <h2>연구 목적과 연구 질문</h2>
+  <div class="purpose">
+    <div>
+      <h3>문제: 적합 근거 접근 불가</h3>
+      <p>기업은 협업할 인플루언서를 주로 팔로워 수와 참여율로 고른다. 그러나 협업 효과는 인플루언서와 제품이 맞을 때만 나타난다.</p>
+      <p>인플루언서가 무엇을 왜 좋아하고 싫어하는지는 수백 시간의 영상 발화에 흩어져 있다. 브랜드는 이 근거를 협업 전에 정확하게, 빠짐없이 꺼내 볼 수 없다. 논문 초안은 이 상태를 <b>적합 근거 접근 불가</b>(fit-rationale inaccessibility)라 부른다.</p>
+    </div>
+    <div>
+      <h3>목적: 수단–목적 사슬 온톨로지 학습</h3>
+      <p>공개 발화에서 특징(A) → 결과(C) → 가치(V)의 수단–목적 사슬을 축으로 하는 인물 온톨로지를 학습한다. 이 설계 틀이 <b>MECOL</b>이다.</p>
+      <p>그 구현 <b>FitTwin</b>은 사람별 판단 근거 지도를 만들고, 처음 보는 대상에 대한 입장을 예측한다. 래더링 면접으로 한 사람씩 손으로 얻던 사슬을 공개 발화에서 자동으로 얻는다.</p>
+    </div>
+  </div>
+  <div class="rqg">
+    <div class="rqc"><h3>RQ1</h3><p class="q">인플루언서의 판단 근거를 표현하는 온톨로지는 어떤 개념과 관계로 이루어져야 하는가?</p>
+      <dl class="meta"><dt>답하는 곳</dt><dd><a class="link" href="#box">입장 상자</a> · 단계 <button class="link" data-goto="8">8 관계도</button> · <button class="link" data-goto="9">9 HVM</button></dd>
+      <dt>답의 형태</dt><dd>설계로 답한다 (설계 요구 MR1–MR4). 입장 상자 = 대상 · 찬반 + 의견마다 A→C→V 사슬. 공리 N1–N17 로 검사한다.</dd>
+      <dt>as5 지금</dt><dd>입장 상자 2,556 · 사슬 5,094 중 A→C 1,551, C→V 35. V 는 이유를 말했을 때만 뽑아서 적다.</dd></dl></div>
+    <div class="rqc"><h3>RQ2</h3><p class="q">그 온톨로지를 공개 영상의 발화에서 자동으로 채울 수 있는가?</p>
+      <dl class="meta"><dt>답하는 곳</dt><dd>단계 <button class="link" data-goto="4">4 추출</button> – <button class="link" data-goto="7">7 검증</button></dd>
+      <dt>가설</dt><dd>H1a 스키마 없는 추출보다 정확하다. H1b 꼬리표가 더 수렴한다.</dd>
+      <dt>as5 지금</dt><dd>A 배정 86.6% · A 라벨 정확도 97.5% (DeepSeek 판정, 사람 아님). C 배정 91% (Claude, 독립 검증 전). <b>H1a · H1b 비교(M0–M3)와 사람 금 표준은 아직 하지 않았다.</b></dd></dl></div>
+    <div class="rqc"><h3>RQ3</h3><p class="q">채운 온톨로지로 처음 보는 브랜드에 대한 입장을 예측하고, 협업 적합 판단을 도울 수 있는가?</p>
+      <dl class="meta"><dt>답하는 곳</dt><dd>단계 <button class="link" data-goto="10">10 θ 조정</button> – <button class="link" data-goto="12">12 기준선</button> · <a class="link" href="#layers">Layer 계산기</a></dd>
+      <dt>가설</dt><dd>H2a–H2e (입장 예측, 아래 표). H3 (협찬 반응) · H4 (실무자) 는 이 코드의 범위 밖이다.</dd>
+      <dt>as5 지금</dt><dd>아래 표. 정답은 LLM 정답이다 (사람 확인 전).</dd></dl></div>
+  </div>
+
+  <h3 style="margin-top:26px">RQ3 가설별 as5 결과 (macro-F1 차이, 짝지은 부트스트랩 95% 구간 · Holm 보정 p)</h3>
+  <p class="note">처음 보는 대상 = Train 에서 말한 적 없는 대상 (1,014 질의). ③·④ = 같은 종류도 말한 적 없음 (323 질의). Holm 보정은 부분집합마다 O3 대비 12개 비교를 한 묶음으로 한다. 초안의 제안 조건 O1(전체) = 지금 주 조건 <b>O3</b>. 지금 코드의 O1 은 "본인 상자만" 조건이라 이름이 겹친다.</p>
+  <div class="scroll"><table class="stack rqt"><thead><tr><th>가설 (초안)</th><th>지금 비교</th><th>처음 보는 대상</th><th>③·④</th><th>판정</th></tr></thead><tbody>
+    <tr><td data-l="가설"><b>H2a</b> 온톨로지 트윈이 소개만 준 조건보다 낫다</td><td data-l="비교">O3 − B0-인구</td><td data-l="처음 보는">+0.026 [−0.001, +0.054] · p .32</td><td data-l="③·④">+0.027 [−0.018, +0.077] · p 1.0</td><td data-l="판정"><span class="verdict n">지지 안 됨</span></td></tr>
+    <tr><td data-l="가설"><b>H2b</b> 원문 발췌를 준 조건보다 낫다</td><td data-l="비교">O3 − B1-RAG</td><td data-l="처음 보는">+0.059 [+0.024, +0.091] · p .011</td><td data-l="③·④">+0.080 [+0.030, +0.129] · p .010</td><td data-l="판정"><span class="verdict y">지지</span> 단, B1-RAG+분포와는 +0.016 · p 1.0</td></tr>
+    <tr><td data-l="가설"><b>H2c</b> 사슬 연결을 빼면 덜 정확하다</td><td data-l="비교">O3 − O3-noAC (Layer 2 의 A·C 연결 무게를 뺌. 대응은 추론)</td><td data-l="처음 보는">+0.016 [+0.003, +0.029] · p .080</td><td data-l="③·④">+0.023 [+0.008, +0.038] · p .018</td><td data-l="판정"><span class="verdict">③·④ 에서만</span></td></tr>
+    <tr><td data-l="가설"><b>H2d</b> 남의 인식 빌리기를 빼면 덜 정확하다</td><td data-l="비교">O3 − O1 (본인 상자만)</td><td data-l="처음 보는">+0.000 [−0.022, +0.021] · p 1.0</td><td data-l="③·④">+0.014 [−0.026, +0.053] · p 1.0</td><td data-l="판정"><span class="verdict n">지지 안 됨</span></td></tr>
+    <tr><td data-l="가설">(초안에 없음) Layer 3 이웃 사전값</td><td data-l="비교">O3 − O3-L3mu (사전값을 전체 평균으로)</td><td data-l="처음 보는">+0.004 [−0.000, +0.008] · p .37</td><td data-l="③·④">+0.017 [+0.008, +0.028] · p &lt;.001</td><td data-l="판정"><span class="verdict">③·④ 에서만</span></td></tr>
+    <tr><td data-l="가설"><b>H2e</b> 확신이 답 &gt; 단서 &gt; 보류 순으로 정확하다</td><td data-l="비교">O3 확신별 정확도</td><td data-l="처음 보는">답 .65 (676) · 단서 .43 (255) · 보류 .63 (83)</td><td data-l="③·④">—</td><td data-l="판정"><span class="verdict n">순서가 깨짐</span> 보류 &gt; 단서</td></tr>
+    <tr><td data-l="가설">오염 점검 (G3 실명)</td><td data-l="비교">G3-실명</td><td data-l="처음 보는">—</td><td data-l="③·④">—</td><td data-l="판정"><span class="verdict">돌리지 않음</span> (예산)</td></tr>
+  </tbody></table></div>
+  <div class="warn" style="margin-top:14px"><b>먼저 읽을 한계.</b> 처음 보는 대상에서 모든 조건의 macro-F1(0.27–0.33)이 "정답 비율대로 찍기"의 범위 0.334 [0.306, 0.364] 안이거나 그 아래다. O3 의 Cohen κ 는 0.057 이다. O3 는 거절을 한 번도 맞히지 못했다 (거절 F1 = 0). 판단 점수 U 의 평균은 정답이 거절인 질의에서도 +0.39 이고, 지지 대 비지지 AUC 는 0.55 다. 따라서 위의 "지지"는 비교 조건보다 덜 나쁘다는 뜻이다. 입장을 잘 맞힌다는 뜻이 아니다. 자세한 표: <code>diag_t6.md</code>.</div>
+  <p class="note" style="margin-top:8px">근거 파일: experiments/runs/fittwin/as5/diag_t6.md · eval_t6.md (2026-12-07). 제거 실험 noV · noC 는 ε 하한을 넣어 다시 평가하는 중이라 이 표에 넣지 않았다.</p>
+</div></section>
+
+<section class="band" id="box"><div class="wrap">
+  <h2>입장 상자: 입장 하나가 온톨로지 단위 하나다</h2>
+  <p>W3C n-ary 패턴이다. 칸을 누르면 뜻, 개수, 채우는 단계, 검사하는 공리가 나온다. 값은 설명용 예시다 (실제 자료 아님).</p>
+  <div class="two" style="margin-top:14px">
+    <ul class="tree" id="tree"></ul>
+    <div class="panel" id="nodeInfo" aria-live="polite"></div>
+  </div>
+</div></section>
+
+<section class="band" id="layers"><div class="wrap">
+  <h2>Layer 계산기: O3 가 찬반을 내는 과정</h2>
+  <p>질의 = (P, 대상, 종류, 분야). 트윈은 찬반을 받지 않는다. 값을 바꾸면 Sim → π·m → β̂ → U → 입장이 바로 다시 계산된다. 숫자는 예시다.</p>
+  <div class="modes" role="group" aria-label="조건" id="modes"></div>
+  <div class="calc">
+    <div class="card" id="c1"><h3><span>Layer 1</span> 사람 유사도</h3>
+      <p class="note">Sim(P,Q) = max(λ, √(max(ε,S_C)·max(ε,S_V))). 본인은 1.</p><div id="l1"></div></div>
+    <div class="card" id="c2"><h3><span>Layer 2</span> 속성 인식 모으기</h3>
+      <p class="note">무게 = 계층 관련도 × max(ε_AC, A·C 겹침) × Sim(주인). 같은 대상·종류 의견이 3개 이상이면 분야 의견은 뺀다 (본인 것은 남김).</p><div id="l2"></div></div>
+    <div class="card" id="c3"><h3><span>Layer 3</span> 본인 취향 β̂</h3>
+      <p class="note">β̂ = (n·본인 평균 + κ_f·사전값)/(n + κ_f). 사전값 = Sim 가중 이웃 β̂. κ_f 는 속성 f 마다 HB 가 추정한다 (κ_f = σ_e²/σ_f²). as5 의 128 속성에서 0.86–73, 중앙값 3.9, 가운데 절반 2.6–7.1. n 이 κ_f 보다 작으면 β̂ 는 사전값 쪽에 더 가깝다. 계산기는 세 속성에 κ 하나를 쓴다.</p><div id="l3"></div></div>
+  </div>
+  <div class="result" id="res"></div>
+  <p class="note" style="margin-top:8px">U = Σ π(f)·m(f)·β̂(P,f). U ≥ θ 지지, U ≤ −θ 거절, 사이는 조건부. c = Σ π(f)·n/(n+κ_f): c ≥ 0.6 답, c &lt; 0.3 보류, 사이는 단서. as5 에서 고른 O3 θ = 0.35.</p>
+  <details style="margin-top:12px"><summary><b>기호표</b> (누르면 열림)</summary>
+  <div class="scroll"><table class="stack" style="margin-top:8px"><thead><tr><th>기호</th><th>뜻</th><th>값 (as5)</th></tr></thead><tbody>
+    <tr><td data-l="기호">P, Q</td><td data-l="뜻">질의를 받은 사람 P, 다른 사람 Q</td><td data-l="값">5명</td></tr>
+    <tr><td data-l="기호">S_C, S_V</td><td data-l="뜻">두 사람의 결과 C 분포 · 가치 V 분포 코사인</td><td data-l="값">0–1</td></tr>
+    <tr><td data-l="기호">ε, λ</td><td data-l="뜻">요소 하한, 전체 하한. 한쪽 분포가 비어도 Sim 이 0 이 되지 않게 한다</td><td data-l="값">0.1, 0.05</td></tr>
+    <tr><td data-l="기호">Sim(P,Q)</td><td data-l="뜻">사람 유사도. 본인은 1</td><td data-l="값">λ–1</td></tr>
+    <tr><td data-l="기호">ε_AC</td><td data-l="뜻">A·C 겹침의 하한</td><td data-l="값">0.1</td></tr>
+    <tr><td data-l="기호">π(f), m(f)</td><td data-l="뜻">속성 f 가 판단에 들어가는 비중, f 에 대한 의견 방향의 가중 평균 (−1–+1)</td><td data-l="값">Σπ = 1</td></tr>
+    <tr><td data-l="기호">n</td><td data-l="뜻">P 가 Train 에서 f 에 낸 의견 수</td><td data-l="값">0 이상</td></tr>
+    <tr><td data-l="기호">κ_f</td><td data-l="뜻">속성 f 의 당기는 강도 = σ_e²/σ_f² (HB 추정). 클수록 사전값을 믿는다</td><td data-l="값">0.86–73, 중앙값 3.9</td></tr>
+    <tr><td data-l="기호">β̂(P,f)</td><td data-l="뜻">P 의 f 에 대한 취향 (−1–+1)</td><td data-l="값">—</td></tr>
+    <tr><td data-l="기호">U, θ</td><td data-l="뜻">판단 점수, 입장 문턱 (Dev 에서 고름)</td><td data-l="값">θ = 0.35</td></tr>
+    <tr><td data-l="기호">c</td><td data-l="뜻">본인 근거 비중 → 확신 (답 · 단서 · 보류)</td><td data-l="값">0–1</td></tr>
+  </tbody></table></div></details>
+  <button class="copy" id="reset">예시 값으로 되돌리기</button>
+</div></section>
+
+<section class="band" id="conds"><div class="wrap">
+  <h2>비교 조건: 제거 실험은 한 번에 한 가지만 바꾼다</h2>
+  <div class="scroll"><table class="stack"><thead><tr><th>조건</th><th>무엇을 바꾸나</th><th>계산기</th></tr></thead><tbody id="condT"></tbody></table></div>
+  <h3 style="margin-top:22px">LLM 기준선 (같은 질의 · 정답, DeepSeek 비용이 든다)</h3>
+  <div class="scroll"><table class="stack"><thead><tr><th>기준선</th><th>LLM 에게 주는 것</th></tr></thead><tbody id="baseT"></tbody></table></div>
+</div></section>
+
+<section class="band" id="rules"><div class="wrap">
+  <h2>공통 규칙: 어기면 평가 결과를 믿을 수 없다</h2>
+  <ol class="rules" id="ruleL"></ol>
+</div></section>
+
+<section class="band" id="terms"><div class="wrap">
+  <h2>용어: 한 용어는 한 뜻으로만 쓴다</h2>
+  <label for="gq" class="note">찾기</label><br><input id="gq" type="search" placeholder="예: 방향, 대기열, 질의">
+  <div class="scroll"><table class="stack"><thead><tr><th>용어</th><th>뜻</th></tr></thead><tbody id="gT"></tbody></table></div>
+</div></section>
+
+<section class="band" id="cmds"><div class="wrap">
+  <h2>실행 순서 (as5 예)</h2>
+  <button class="copy" id="cp">명령 복사</button> <span class="note" id="cpm"></span>
+  <pre id="cmd"></pre>
+  <footer><p>원문: docs/FitTwin_온톨로지_Layer_전체흐름_STE.md (2026-12-07, main a7da82d 기준). 근거: Fishbein (1963) · Gutman (1982) · Olson &amp; Reynolds (1983) · Reynolds &amp; Gutman (1988) · Schwartz et al. (2012) · ter Hofstede et al. (1998) · Wan et al. (2024, TnT-LLM) · Boughanmi et al. (2025).</p></footer>
+</div></section>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const ZONES=[["onto","온톨로지 구성","1–9 단계: 자막 → 입장 상자 · 코드북 · 지도"],["layer","Layer 구성 (트윈 추론)","10–11 단계: Dev 로 θ, Holdout 으로 채점"],["cmp","비교와 확인","12–13 단계"]];
+const S=[
+{id:"1",z:"onto",t:"자료 수집",f:"collect_youtube.py",api:0,out:"data/influencers_raw/",do:["영상 URL 엑셀을 준비한다.","<code>collect_youtube.py --xlsx &lt;엑셀&gt;</code> 을 실행한다.","영상마다 설명란 · 조회수 · 자막이 저장되었는지 확인한다."],w:"이 폴더에는 실명과 자막 전문이 있다. 공개하지 않는다."},
+{id:"2",z:"onto",t:"말뭉치 · 구간",f:"build_corpus.py",api:0,out:"utterances.jsonl",do:["<code>build_corpus.py --xlsx &lt;엑셀&gt;</code> 을 실행한다.","스크립트가 자막을 발화로 자른다 (<code>chunk</code>).","Train 기간 영상의 발화만 utterances.jsonl 에 넣는다.","Holdout 영상(2025 이후)의 자막은 넣지 않는다."]},
+{id:"3",z:"onto",t:"표본",f:"sample_as5.py",api:0,out:"data/influencers/as5/",do:["<code>sample_as5.py --out data/influencers/as5</code> 를 실행한다.","사람마다 Train 300 · Dev 150 · Holdout 150 발화를 고른다.","영상마다 돌아가며 하나씩 고른다. 순서는 random.Random(0) 으로 섞는다.","대괄호 표시를 지운 뒤 50자 미만인 발화는 뺀다.","P01 · P02 는 이미 추출한 표본을 다시 쓴다."],w:"출력 폴더가 이미 있으면 스크립트가 멈춘다."},
+{id:"4",z:"onto",t:"추출 T1·T2",f:"extract_stances.py",api:1,out:"extract*.jsonl · tags.json",do:["구간마다 실행한다: <code>--split Train</code> · <code>Dev</code> · <code>Holdout</code>.","LLM 이 발화마다 입장 → 속성 의견 → 결과 C → 가치 V 를 낸다 (스키마 acv4).","C 는 원문 단서가 가리키는 결과만 쓴다. 평가어만 있는 말은 C 가 아니다.","구절이 원문에 없으면 가장 가까운 조각으로 고친다. 그래도 안 맞으면 grounded=false 를 붙인다."],w:"Holdout 추출은 정답용이다. 관계도에 넣지 않는다.",box:1},
+{id:"5a",z:"onto",t:"A 코드북 귀납",f:"induce.py",api:1,grp:"5",out:"codebook.json · induction.md",do:["<code>induce.py --slots A --trials 5</code> 를 실행한다.","A 꼬리표를 분야별 묶음으로 나눈다. 꼬리표가 적은 분야는 소분야로 합친다.","200개씩: 초기 → 갱신(합치기 · 고치기 · 새로 만들기) → 검토. 온도 0, 묶음당 최대 15범주.","순서만 바꿔 5번 반복한다.","Dev 꼬리표 포괄률이 가장 높은 후보를 고른다 (0.5%p 안이면 다른 후보와 더 닮은 쪽)."],w:"반대말은 새 범주로 만들지 않는다. 같은 범주의 − 쪽으로 둔다."},
+{id:"5b",z:"onto",t:"C 코드북",f:"Claude 작성",api:2,grp:"5",out:"codebook_c.json",do:["결과 꼬리표를 250개씩 나눈다.","Claude 가 꼬리표를 읽고 C 범주를 만든다. 분야를 나누지 않는다.","범주마다 유형을 붙인다: 기능 또는 정서·경험.","맞는 범주가 없는 꼬리표가 많으면 범주를 더하고 added 표시를 남긴다 (예: C-30 스타일 연출, C-31 내구성)."],w:"DeepSeek 는 C 를 만들거나 배정하지 않는다."},
+{id:"6a",z:"onto",t:"A 배정 T4",f:"assign.py",api:1,grp:"6",out:"assign.json · queue.csv",do:["<code>assign.py --run &lt;run&gt;</code> 을 실행한다.","꼬리표 25개씩 범주 하나와 방향 하나를 고른다.","호출마다 범주 목록 순서를 섞는다 (seed 는 assign_seeds.jsonl).","맞는 범주가 없으면 대기열로 보낸다."]},
+{id:"6b",z:"onto",t:"C 배정 T4-C",f:"assign.py --slot C --manual",api:2,grp:"6",out:"assign_c.json · queue_c.csv",do:["Claude 가 꼬리표마다 C-xx+ · C-xx− · 없음 중 하나를 적는다.","배정을 manual_c.json 으로 모은다.","<code>assign.py --slot C --manual manual_c.json</code> 을 실행한다."]},
+{id:"7",z:"onto",t:"검증",f:"label_acc.py · forms.py",api:1,out:"label_acc.md · labeling/",do:["<code>label_acc.py --judge-slots A</code> 를 실행한다.","문항 = 배정된 범주 vs 같은 묶음의 다른 범주. 우연이면 약 50%.","DeepSeek 는 A 만 판정한다. C 의 독립 검증은 사람 3c 다.","<code>forms.py</code> 로 사람 양식(0 · 2 · 3 · 3b · 4)을 만든다."],w:"Claude 가 채운 판정은 사람 판정으로 보고하지 않는다."},
+{id:"8",z:"onto",t:"관계도 T5",f:"graph.py",api:0,out:"graph.json · check.md",do:["<code>graph.py --run &lt;run&gt;</code> 을 실행한다.","Train 추출로 입장 상자를 만든다.","공리 N1–N17 을 검사한다. 결과는 check.md 다."],box:1},
+{id:"9",z:"onto",t:"HVM",f:"hvm.py",api:0,out:"hvm/hvm.md",do:["<code>hvm.py --cutoff 3</code> 을 실행한다.","의견 하나를 사슬 하나로 센다: A→C, C→V 는 직접, A→V 는 간접.","함의 행렬 칸 = 직접.간접 연결 수.","연결 수가 cutoff 이상인 직접 연결만 지도에 그린다."]},
+{id:"10",z:"layer",t:"θ 조정",f:"tune_t6.py",api:0,out:"params_t6.json",do:["<code>tune_t6.py --persons …</code> 을 실행한다.","Dev 질의마다 U 를 한 번 계산한다.","θ 후보(0.05–0.6)마다 입장을 다시 자른다.","조건마다 Dev macro-F1 이 가장 높은 θ 를 고른다. 같으면 0.25 에 가까운 값."],w:"Holdout 으로 θ 를 정하지 않는다.",calc:1},
+{id:"11",z:"layer",t:"T6 평가",f:"eval_t6.py · infer_t6.py",api:0,out:"eval_t6.md",do:["<code>eval_t6.py --persons …</code> 을 실행한다.","Holdout 입장 하나 = 질의 하나. 찬반이 있는 입장만 쓴다.","정답을 바꾼다: 찬성 → 지지, 반대 → 거절.","사람 확인을 채웠으면 <code>--gold-check</code> 를 준다.","macro-F1 · 확신별 정확도 · 경험 단계별 결과 · 부트스트랩 95% 구간을 읽는다."],calc:1},
+{id:"12",z:"cmp",t:"LLM 기준선",f:"baselines_t6.py",api:1,out:"baselines_t6.md",do:["<code>baselines_t6.py --conds …</code> 를 실행한다.","T6 와 같은 질의 · 정답을 쓴다."],w:"DeepSeek 비용이 든다. 실행 전에 질의 수로 비용을 추정한다."},
+{id:"13",z:"cmp",t:"대시보드",f:"build_explorer.py",api:0,out:"explorer/index.html",do:["<code>build_explorer.py --ref O3</code> 를 실행한다.","결과 파일을 읽기만 한다. API 를 부르지 않는다.","실명은 '[실명 가림]' 으로 바뀐다.","로컬 서버로 연다 (.claude/launch.json 의 as5-explorer)."]}];
+let cur="4",filt="all";
+const dot=s=>`<span class="dot">${s.id}</span>`;
+function drawMap(){
+  $("#map").innerHTML=ZONES.map(([z,t,sub])=>{
+    const items=[];S.filter(s=>s.z===z).forEach(s=>{if(s.grp){let g=items.find(i=>i.grp===s.grp);if(!g){g={grp:s.grp,list:[]};items.push(g)}g.list.push(s)}else items.push(s)});
+    return `<div class="zone ${z}"><h3>${t}<span>${sub}</span></h3><ol class="route">${items.map(it=>{
+      if(it.grp){const ids=it.list.map(s=>s.id);const on=ids.includes(cur);const show=it.list.some(vis);
+        return `<li class="st${show?"":" dim"}"><button data-id="${on?cur:ids[0]}" aria-pressed="${on}" aria-label="${it.list.map(s=>s.id+" "+s.t).join(", ")}"><span class="pair">${it.list.map(dot).join("")}</span><span class="nm">${it.list.map(s=>s.t).join(" / ")}</span>${badge(it.list)}</button></li>`}
+      return `<li class="st${vis(it)?"":" dim"}"><button data-id="${it.id}" aria-pressed="${it.id===cur}">${dot(it)}<span class="nm">${it.t}</span><span class="fl">${it.f}</span>${badge([it])}</button></li>`}).join("")}</ol></div>`}).join("");
+}
+const vis=s=>filt==="all"||(filt==="api"?s.api===1:filt==="claude"?s.api===2:s.api===0);
+const badge=L=>(L.some(s=>s.api===1)?'<span class="api">DeepSeek</span>':"")+(L.some(s=>s.api===2)?'<span class="api cl">Claude</span>':"");
+const RQOF={"1":"RQ2 (자료)","2":"RQ2 (자료)","3":"RQ2 (자료)","4":"RQ1 (스키마) · RQ2 (추출)","5a":"RQ2","5b":"RQ2","6a":"RQ2","6b":"RQ2","7":"RQ2 (검증)","8":"RQ1 (공리 검사)","9":"RQ1 (사슬 지도)","10":"RQ3","11":"RQ3 (H2a–H2e)","12":"RQ3 (기준선)","13":"전체 (결과 보기)"};
+function drawPanel(){
+  const s=S.find(x=>x.id===cur);const i=S.indexOf(s);
+  $("#panel").innerHTML=`<div class="tag">${ZONES.find(z=>z[0]===s.z)[1]} · ${i+1} / ${S.length}</div><h3 style="font-size:24px;margin-top:4px">${s.id}. ${s.t}</h3>
+  ${s.w?`<div class="warn">주의: ${s.w}</div>`:""}<ol>${s.do.map(d=>`<li>${d}</li>`).join("")}</ol>
+  <dl class="meta"><dt>파일</dt><dd><code>${s.f}</code></dd><dt>결과</dt><dd>${s.out}</dd><dt>누가 하나</dt><dd>${s.api===1?"DeepSeek 를 부른다 (비용이 든다)":s.api===2?"Claude 가 직접 판단한다 (DeepSeek 안 씀, 사람 판정 아님)":"스크립트만 돈다 (LLM 안 씀)"}</dd><dt>답하는 RQ</dt><dd>${RQOF[s.id]||"—"}</dd></dl>
+  ${s.box?'<p style="margin-top:10px"><a class="link" href="#box">입장 상자 구조 보기</a></p>':""}${s.calc?'<p style="margin-top:10px"><a class="link" href="#layers">Layer 계산기로 해 보기</a></p>':""}
+  <div class="modes"><button class="chip" id="pv" ${i?"":"disabled"}>이전 단계</button><button class="chip" id="nx" ${i<S.length-1?"":"disabled"}>다음 단계</button></div>`;
+  $("#pv").onclick=()=>go(-1);$("#nx").onclick=()=>go(1);
+}
+function go(d){const i=S.findIndex(x=>x.id===cur)+d;if(i>=0&&i<S.length){cur=S[i].id;drawMap();drawPanel()}}
+document.addEventListener("click",e=>{const g=e.target.closest("[data-goto]");if(!g)return;cur=g.dataset.goto;drawMap();drawPanel();$("#top").scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"})});
+$("#map").addEventListener("click",e=>{const b=e.target.closest("button[data-id]");if(!b)return;const id=b.dataset.id,s=S.find(x=>x.id===id);
+  if(s.grp&&cur===id){const sib=S.filter(x=>x.grp===s.grp);cur=sib[(sib.indexOf(s)+1)%sib.length].id}else cur=id;drawMap();drawPanel()});
+document.addEventListener("keydown",e=>{if(e.target.closest&&e.target.closest("#map")&&(e.key==="ArrowRight"||e.key==="ArrowLeft")){go(e.key==="ArrowRight"?1:-1);const b=document.querySelector(`#map button[aria-pressed=true]`);b&&b.focus()}});
+document.querySelectorAll(".chips .chip").forEach(c=>c.onclick=()=>{filt=c.dataset.f;document.querySelectorAll(".chips .chip").forEach(x=>x.setAttribute("aria-pressed",x===c));drawMap()});
+
+const TREE=[["box","입장 상자",""],["holder","주체 holder","P01",1],["topic","대상 · 종류 · 분야","파스텔 섀도우 · 섀도우 · 뷰티",1],["pol","전체 찬반 polarity","찬성",1],["op","속성 의견","발색이 선명하다 · 긍정",1,"a"],["acat","A 범주 · 방향","D02-05 발색 (+)",2,"a"],["c","결과 C","눈매가 또렷해 보인다 · 기능",2,"c"],["ccat","C 범주 · 방향","C-13 얼굴 인상 연출 (+)",3,"c"],["v","가치 V (사슬)","체면 · 지킴",3,"c"],["vs","입장 가치 V_stance","없음",1],["ev","근거 발화 evidence","영상ID_012",1]];
+const INFO={box:["입장 하나를 담는 단위다. 한 사람이 한 대상에 보인 전체 판단이다.","사람마다 따로","T5 graph.py","N1–N17 (check.md)"],
+holder:["입장을 낸 사람이다.","정확히 1","T1 extract_stances.py","N1"],
+topic:["판단을 받는 물건과 그 상위 묶음이다. Stage 0 이 이 계층을 쓴다.","정확히 1","T1 · Stage 0","N1"],
+pol:["입장의 전체 판단이다. T6 에서 지지 · 조건부 · 거절로 바뀐다.","정확히 1 (찬성 / 조건부 / 반대)","T1","N1"],
+op:["입장 안의 의견 하나다. A 꼬리표 · 의견어 · 감성(긍정/부정/중립)을 가진다. 의견 하나 = 사슬 하나.","0개 이상","T2","N2 · N9 · N13"],
+acat:["A 꼬리표에 붙인 범주와 방향이다. 반대말은 같은 범주의 − 쪽이다.","의견당 1 (없으면 대기열)","T4 assign.py","N11 · N12"],
+c:["그 성질이 쓰는 사람에게 주는 혜택이나 경험이다. 원문 단서가 가리키는 결과만 쓴다.","의견당 0–1","T2","N6 · N8 · N10"],
+ccat:["C 꼬리표에 붙인 결과 범주와 방향이다. 분야를 나누지 않는다.","결과당 1 (없으면 대기열)","T4-C (Claude 배정)","N15"],
+v:["그 결과가 왜 중요한지다. Schwartz 19 가치 1–2칸과 효과(지킴/해침). 이유를 말했을 때만 뽑는다.","결과당 0–1","T2","N2 · N14 · N16 · N17"],
+vs:["결과와 이어지지 않는 이유만 둔다. HVM 연결로 세지 않는다.","입장당 0–1","T2","N2"],
+ev:["입장을 뒷받침하는 원문 발화다.","1개 이상, 모두 본인 · Train","T1","N3 · N4 · N13"]};
+let nsel="box";
+function drawTree(){
+  const L=TREE.map(([k,n,v,d,cl])=>`<li style="margin-left:${(d||0)*20}px"><button class="node ${cl||""}" data-k="${k}" aria-pressed="${k===nsel}"><b>${n}</b>${v?`<small>${v}</small>`:""}</button></li>`);
+  $("#tree").innerHTML=L.join("");const [t,c,st,ax]=INFO[nsel];const nm=TREE.find(x=>x[0]===nsel)[1];
+  $("#nodeInfo").innerHTML=`<h3>${nm}</h3><p>${t}</p><dl class="meta"><dt>개수</dt><dd>${c}</dd><dt>채우는 단계</dt><dd>${st}</dd><dt>공리</dt><dd>${ax}</dd></dl>`;
+}
+$("#tree").addEventListener("click",e=>{const b=e.target.closest("[data-k]");if(b){nsel=b.dataset.k;drawTree()}});
+
+const F=["발색","지속력","발림성"],REL={"대상":1,"종류":.5,"분야":.25};
+const D0=()=>({mode:"O3",eps:.1,lam:.05,eac:.1,kap:4,th:.35,
+ nb:{Q1:{sc:.8,sv:.6},Q2:{sc:.2,sv:.3}},
+ op:[{o:"P",l:"분야",ac:.4,f:"발색",d:1},{o:"Q1",l:"종류",ac:.8,f:"발색",d:1},{o:"Q1",l:"종류",ac:.6,f:"지속력",d:-1},{o:"Q2",l:"대상",ac:.9,f:"발색",d:1},{o:"Q2",l:"분야",ac:.3,f:"발림성",d:1},{o:"Q1",l:"분야",ac:.5,f:"발림성",d:1}],
+ own:{"발색":{n:3,m:.8},"지속력":{n:0,m:0},"발림성":{n:2,m:.5}},
+ qb:{Q1:{"발색":.6,"지속력":-.4,"발림성":.3},Q2:{"발색":-.5,"지속력":.4,"발림성":0}},mu:{"발색":.1,"지속력":.05,"발림성":.1}});
+let C=D0();
+const f2=x=>(x<0?"−":"")+Math.abs(x).toFixed(2);
+function sim(q){if(q==="P")return 1;const{sc,sv}=C.nb[q];const s=C.mode==="O3-noV"?Math.max(C.eps,sc):C.mode==="O3-noC"?Math.max(C.eps,sv):Math.sqrt(Math.max(C.eps,sc)*Math.max(C.eps,sv));return Math.max(C.lam,s)}
+function compute(){
+  const near=C.op.filter(o=>REL[o.l]>=.5).length,ownNear=C.op.filter(o=>o.o==="P"&&REL[o.l]>=.5).length,drop=near>=3;
+  const rows=C.op.map(o=>{const keep=!drop||REL[o.l]>=.5||(o.o==="P"&&ownNear<3);const w=keep?REL[o.l]*(C.mode==="O3-noAC"?1:Math.max(C.eac,o.ac))*sim(o.o):0;return{...o,keep,w}});
+  const W=rows.reduce((a,r)=>a+r.w,0)||1;const A={};
+  F.forEach(f=>{const rs=rows.filter(r=>r.f===f&&r.w>0),wf=rs.reduce((a,r)=>a+r.w,0);
+    const pri=C.mode==="O3-L3mu"?C.mu[f]:(sim("Q1")*C.qb.Q1[f]+sim("Q2")*C.qb.Q2[f])/(sim("Q1")+sim("Q2"));
+    const{n,m}=C.own[f];const b=(n*m+C.kap*pri)/(n+C.kap);
+    A[f]={pi:wf/W,m:wf?rs.reduce((a,r)=>a+r.w*r.d,0)/wf:0,pri,b,n}});
+  const U=F.reduce((a,f)=>a+A[f].pi*A[f].m*A[f].b,0),c=F.reduce((a,f)=>a+A[f].pi*A[f].n/(A[f].n+C.kap),0);
+  return{rows,A,U,c,drop}
+}
+const rng=(id,lab,v,min,max,st)=>`<div class="rng"><label for="${id}">${lab}</label><input id="${id}" type="range" min="${min}" max="${max}" step="${st}" value="${v}"><output id="o_${id}" for="${id}">${f2(+v)}</output></div>`;
+const MODES=["O3","O3-noV","O3-noC","O3-noAC","O3-L3mu"];
+function buildCalc(){
+  $("#modes").innerHTML=MODES.map(m=>`<button class="chip" data-m="${m}" aria-pressed="false">${m}</button>`).join("");
+  $("#l1").innerHTML=["Q1","Q2"].map(q=>`<p style="margin:10px 0 0"><b>${q}</b> Sim = <span id="sim${q}"></span></p><div class="bar"><i id="bar${q}"></i></div>${rng(q+"sc","S_C 결과",C.nb[q].sc,0,1,.05)}${rng(q+"sv","S_V 가치",C.nb[q].sv,0,1,.05)}`).join("")+`<hr style="border:0;border-top:1px solid var(--rule)">${rng("eps","ε 요소 하한",C.eps,0,.5,.05)}${rng("lam","λ 전체 하한",C.lam,0,.3,.01)}`;
+  $("#l2").innerHTML=`<div class="scroll"><table><thead><tr><th>주인</th><th>계층</th><th>A·C</th><th>A</th><th>방향</th><th class="n">무게</th></tr></thead><tbody>${C.op.map((r,i)=>`<tr id="r${i}"><td>${r.o}</td><td>${r.l}</td><td class="n">${r.ac.toFixed(1)}</td><td>${r.f}</td><td><select id="d${i}" aria-label="의견 ${i+1} 방향"><option value="1"${r.d>0?" selected":""}>+</option><option value="-1"${r.d<0?" selected":""}>−</option></select></td><td class="n" id="w${i}"></td></tr>`).join("")}</tbody></table></div>
+  <p class="note" id="dropN"></p>${rng("eac","ε_AC 하한",C.eac,0,.5,.05)}
+  <table><thead><tr><th>A 범주 f</th><th class="n">π(f)</th><th class="n">m(f)</th></tr></thead><tbody>${F.map((f,i)=>`<tr><td>${f}</td><td class="n" id="pi${i}"></td><td class="n" id="m${i}"></td></tr>`).join("")}</tbody></table>`;
+  $("#l3").innerHTML=`<div class="scroll"><table><thead><tr><th>f</th><th class="n">n</th><th class="n">본인 평균</th><th class="n">사전값</th><th class="n">β̂</th></tr></thead><tbody>${F.map((f,i)=>`<tr><td>${f}</td><td class="n"><input type="number" id="n${i}" min="0" max="20" value="${C.own[f].n}" style="width:4em" aria-label="${f} 본인 의견 수"></td><td class="n">${f2(C.own[f].m)}</td><td class="n" id="pr${i}"></td><td class="n"><b id="b${i}"></b></td></tr>`).join("")}</tbody></table></div>
+  <p class="note" id="l3n"></p>${rng("kap","κ_f 당기는 강도",C.kap,0,75,.5)}${rng("th","θ 입장 문턱",C.th,.05,.6,.05)}`;
+  update();
+}
+function update(){
+  const R=compute(),T=(id,v)=>{const e=document.getElementById(id);if(e)e.textContent=v};
+  document.querySelectorAll("#modes .chip").forEach(b=>b.setAttribute("aria-pressed",b.dataset.m===C.mode));
+  ["Q1","Q2"].forEach(q=>{T("sim"+q,f2(sim(q)));$("#bar"+q).style.width=sim(q)*100+"%"});
+  document.querySelectorAll(".rng input").forEach(i=>T("o_"+i.id,f2(+i.value)));
+  R.rows.forEach((r,i)=>{$("#r"+i).className=r.keep?"":"off";T("w"+i,r.keep?r.w.toFixed(3):"뺌")});
+  T("dropN",R.drop?"가까운 의견이 3개 이상이라 남의 분야 의견을 뺐다.":"가까운 의견이 3개 미만이라 분야 의견도 쓴다.");
+  F.forEach((f,i)=>{T("pi"+i,R.A[f].pi.toFixed(2));T("m"+i,f2(R.A[f].m));T("pr"+i,f2(R.A[f].pri));T("b"+i,f2(R.A[f].b))});
+  T("l3n",C.mode==="O3-L3mu"?"O3-L3mu: 사전값 = 전체 평균 μ_f ("+F.map(f=>f2(C.mu[f])).join(" / ")+").":"사전값 = Q1 · Q2 의 β̂ 를 Sim 으로 가중 평균. 이웃 β̂: Q1 "+F.map(f=>f2(C.qb.Q1[f])).join(" / ")+", Q2 "+F.map(f=>f2(C.qb.Q2[f])).join(" / ")+".");
+  const st=R.U>=C.th?"지지":R.U<=-C.th?"거절":"조건부",cf=R.c>=.6?"답":R.c<.3?"보류":"단서";
+  $("#res").innerHTML=`<div>판단 U<strong>${f2(R.U)}</strong></div><div>입장 (θ ${C.th.toFixed(2)})<strong style="color:var(--car)">${st}</strong></div><div>본인 근거 비중 c<strong>${R.c.toFixed(2)}</strong></div><div>확신<strong>${cf}</strong></div>`;
+}
+document.addEventListener("input",e=>{const id=e.target.id;if(!id)return;const v=+e.target.value;
+  if(/^Q[12]s[cv]$/.test(id)){C.nb[id.slice(0,2)][id.slice(2)]=v}else if(["eps","lam","eac","kap","th"].includes(id)){C[id]=v}else if(/^n\d$/.test(id)){C.own[F[+id.slice(1)]].n=Math.max(0,Math.min(20,v||0))}else if(/^d\d$/.test(id)){C.op[+id.slice(1)].d=v}else return;
+  update()});
+$("#modes").addEventListener("click",e=>{const b=e.target.closest("[data-m]");if(b){C.mode=b.dataset.m;update()}});
+$("#reset").onclick=()=>{C=D0();buildCalc()};
+
+const CONDS=[["MAJ","본인 Train 최다 찬반. 바닥선이다.",""],["O1","본인 상자로만 투표한다. 빌리지 않는다.",""],["O2-HB","v2 (12/03). Sim = 속성 일치 S_A + 가치 S_V, 관련도 = 계층만, Layer 3 = 전체 평균 μ.",""],["O3","주 조건. Layer 1–3 전체 구성.","O3"],["O3-noV","Layer 1 에서 V 를 뺀다 (Sim = max(ε, S_C)).","O3-noV"],["O3-noC","Layer 1 에서 C 를 뺀다 (Sim = max(ε, S_V)).","O3-noC"],["O3-noAC","Layer 2 에서 A·C 관련도를 뺀다 (계층 관련도만).","O3-noAC"],["O3-L3mu","Layer 3 사전값을 전체 평균 μ 로 바꾼다.","O3-L3mu"],["O3-V4","가치를 상위 4묶음으로 줄여 S_V 를 계산한다.",""],["O2-pol","대조군. 남의 찬반을 그대로 평균한다.",""]];
+$("#condT").innerHTML=CONDS.map(([c,t,m])=>`<tr><td data-l="조건"><b>${c}</b></td><td data-l="바꾸는 것">${t}</td><td data-l="계산기">${m?`<button class="link" data-try="${m}">계산기에서 보기</button>`:"—"}</td></tr>`).join("");
+$("#condT").addEventListener("click",e=>{const b=e.target.closest("[data-try]");if(b){C.mode=b.dataset.try;update();$("#layers").scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"})}});
+$("#baseT").innerHTML=[["B1-RAG","가명 + 본인 Train 원문 발췌 k개 (e5 검색, 기본 k = 8)"],["B1-RAG+분포","B1-RAG + 본인 Train 찬반 비율 한 줄"],["B2-원문","가명 + 본인 Train 원문 전체"],["B0-인구","가명 + 짧은 소개"],["G3-실명","실명만 (로컬 전용)"]].map(([a,b])=>`<tr><td data-l="기준선"><b>${a}</b></td><td data-l="주는 것">${b}</td></tr>`).join("");
+
+const RULES=[["시점 규칙 (MR7)","관계도에는 Train(~2024-06-30) 발화만 넣는다. Dev(2024-07–12)는 파라미터를 정할 때만, Holdout(2025~)은 채점에만 쓴다."],["협찬 규칙","협찬 발화(sponsored=true)는 뽑지 않는다."],["원문 복사 규칙","트리거 · 의견어 · C · V 구절은 원문에 그대로 있어야 한다."],["실명 규칙","실명은 real_names.json 에만 둔다. 이 파일은 커밋하지 않는다."],["덮어쓰기 규칙","사람이 채우는 양식(0 · 2 · 3 · 3b · 3c · 4)이 이미 있으면 다시 만들지 않는다."],["C 규칙","C 코드북과 C 배정은 Claude 가 한다. DeepSeek 는 C 를 만들거나 배정하지 않는다."],["V 규칙","V 는 원문에 이유가 있을 때만 뽑는다. 이 기준은 넓히지 않는다."]];
+$("#ruleL").innerHTML=RULES.map(([a,b])=>`<li><b>${a}</b>${b}</li>`).join("");
+
+const G=[["발화","자막 한 구간이다. utterances.jsonl 의 한 줄이다."],["구간 (split)","시점으로 나눈 자료다. Train · Dev · Holdout."],["입장","한 사람이 한 대상에 보인 전체 판단이다. 찬성 · 조건부 · 반대."],["대상","판단을 받는 물건이다. 예: 파스텔 섀도우."],["종류","대상의 상위 묶음이다. 예: 섀도우."],["분야","종류의 상위 묶음이다. 예: 뷰티, 패션."],["속성 의견","입장 안의 의견 하나다. A 꼬리표 · 의견어 · 감성을 가진다."],["A (속성)","대상의 성질이다. 예: 발색이 선명하다."],["C (결과)","그 성질이 쓰는 사람에게 주는 혜택이나 경험이다. 예: 눈매가 또렷해 보인다."],["V (가치)","그 결과가 왜 중요한지다. Schwartz 19 가치 중 하나다."],["꼬리표","LLM 이 원문에서 뽑은 A · C 의 짧은 말이다."],["범주","꼬리표를 묶은 코드북 항목이다. 예: D02-05 발색, C-13 얼굴 인상 연출."],["방향","꼬리표가 범주의 + 쪽인지 − 쪽인지다 (+1 / −1)."],["코드북","범주 목록이다. A 는 codebook.json, C 는 codebook_c.json."],["배정","꼬리표 하나에 범주 하나와 방향 하나를 붙이는 일이다."],["대기열","맞는 범주가 없는 꼬리표 목록이다 (queue.csv, queue_c.csv)."],["입장 상자","입장 하나를 담는 온톨로지 단위다 (n-ary 패턴)."],["사슬","의견 하나의 A → C → V 연결이다."],["질의","T6 에서 트윈에게 주는 문제다. (사람, 대상, 종류, 분야)만 준다."],["정답","Holdout 발화에서 뽑은 입장의 찬반이다. 지지 · 조건부 · 거절로 바꾼다."],["트윈","한 사람의 판단을 흉내 내는 추론 모형이다."]];
+const drawG=q=>{const L=G.filter(([a,b])=>!q||(a+b).includes(q));$("#gT").innerHTML=L.length?L.map(([a,b])=>`<tr><td data-l="용어"><b>${a}</b></td><td data-l="뜻">${b}</td></tr>`).join(""):`<tr><td colspan="2">맞는 용어가 없다.</td></tr>`};
+$("#gq").addEventListener("input",e=>drawG(e.target.value.trim()));
+
+const CMD=`P=.venv-st/bin/python; F=experiments/fittwin; R=P01,P02,P03,P07,P08
+$P $F/sample_as5.py --out data/influencers/as5
+$P $F/extract_stances.py --run as5 --data data/influencers/as5 --persons $R --split Train
+$P $F/extract_stances.py --run as5 --data data/influencers/as5 --persons $R --split Dev
+$P $F/extract_stances.py --run as5 --data data/influencers/as5 --persons $R --split Holdout
+$P $F/induce.py --run as5 --data data/influencers/as5 --slots A --trials 5 --human-book experiments/runs/fittwin/mid_yt/codebook.json
+$P $F/assign.py --run as5
+$P $F/assign.py --run as5 --slot C --manual experiments/runs/fittwin/as5/manual_c.json
+$P $F/label_acc.py --run as5 --judge-slots A
+$P $F/graph.py --run as5
+$P $F/forms.py --run as5
+$P $F/hvm.py --run as5
+$P $F/tune_t6.py --run as5 --persons $R
+$P $F/eval_t6.py --run as5 --persons $R
+$P $F/baselines_t6.py --run as5 --data data/influencers/as5 --conds "B1-RAG,B1-RAG+분포,B0-인구"
+$P $F/explorer/build_explorer.py --run as5 --data data/influencers/as5 --ref O3`;
+$("#cmd").textContent=CMD;
+$("#cp").onclick=async()=>{try{await navigator.clipboard.writeText(CMD);$("#cpm").textContent="복사했다."}catch(err){$("#cpm").textContent="복사가 막혔다. 위 칸에서 직접 선택한다."}};
+
+drawMap();drawPanel();drawTree();buildCalc();drawG("");
+}
+</script>
+</body>
+</html>
