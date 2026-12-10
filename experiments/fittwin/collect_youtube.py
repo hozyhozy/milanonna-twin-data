@@ -231,6 +231,7 @@ def main():
     ap.add_argument("--sleep", type=float, default=5.0, help="영상 사이 쉬는 시간(초). 실제는 이 값의 0.5~1.5배")
     ap.add_argument("--cookies-from-browser", default="", help="봇 확인이 뜰 때만: chrome / safari 등")
     ap.add_argument("--force", action="store_true", help="이미 받은 영상도 다시 받기")
+    ap.add_argument("--skip", default="", help="건너뛸 영상 ID(쉼표). 받을 때마다 유튜브가 '요청 과다'로 거절하는 영상용")
     a = ap.parse_args()
 
     sheets = [s for s in a.sheets.split(",") if s]
@@ -245,6 +246,11 @@ def main():
         per = Counter()
         videos = [v for v in videos if (per.update([v["sheet"]]) or per[v["sheet"]] <= a.limit)]
     todo = [v for v in videos if a.force or not os.path.exists(os.path.join(vdir, v["video_id"] + ".json"))]
+    skip = {x.strip() for x in a.skip.split(",") if x.strip()}
+    if skip:
+        n0 = len(todo)
+        todo = [v for v in todo if v["video_id"] not in skip]
+        print(f"건너뜀 {n0 - len(todo)}편 (--skip)")
     print(f"대상 {len(videos)}편 (시트별 {dict(Counter(v['sheet'] for v in videos))}) · 이미 받음 {len(videos) - len(todo)} · 이번에 받을 것 {len(todo)}")
 
     ydl_plain = make_ydl(False, a.max_comments, a.cookies_from_browser)
@@ -254,18 +260,30 @@ def main():
     stat, err_f = Counter(), open(os.path.join(a.out, "errors.jsonl"), "a", encoding="utf-8")
     t0 = time.time()
     cool = 0                                                          # 연속으로 쉰 횟수 (성공하면 0)
+    rl_streak = 0                                                     # 성공 없이 연달아 429 를 받은 영상 수
     for n, v in enumerate(todo, 1):
         want_c = v["sheet"] in comment_sheets
         tries = 0
         while True:
             try:
                 rec = collect_one(v, ydl_cmt if want_c else ydl_plain, sdir, want_c)
-                cool = 0
+                cool = rl_streak = 0
                 break
             except Exception as e:
                 msg = str(e)
                 # 유튜브가 요청을 막음(429·"rate-limited"·봇 확인) → 실패로 넘기지 않고 오래 쉬었다가 같은 영상부터 다시
                 if isinstance(e, BotCheck) or "rate-limited" in msg or "429" in msg:
+                    # 바로 앞 영상이 성공했으면 이 영상만의 문제일 수 있다 (예: rGFhkauJJqw 는 늘 429).
+                    # 쉬지 않고 실패로 적고 다음 영상으로. 두 편 연달아 막히면 그때 진짜 제한으로 보고 쉰다.
+                    if not isinstance(e, BotCheck) and rl_streak == 0:
+                        rl_streak = 1
+                        rec = None
+                        stat["실패(이 영상만 거절?)"] += 1
+                        err_f.write(json.dumps({"video_id": v["video_id"], "sheet": v["sheet"], "person": v["person"],
+                                                "at": datetime.now(KST).isoformat(timespec="seconds"),
+                                                "error": "[이 영상만 429?] " + msg[:480]}, ensure_ascii=False) + "\n")
+                        err_f.flush()
+                        break
                     if cool >= len(COOLDOWN_MIN):
                         err_f.close()
                         print(f"\n유튜브 제한이 {sum(COOLDOWN_MIN)}분 넘게 풀리지 않아 멈춥니다. 몇 시간 뒤 같은 명령으로 다시 실행하세요. "
@@ -305,7 +323,7 @@ def main():
             time.sleep(a.sleep * random.uniform(0.5, 1.5))
     err_f.close()
     print(f"\n완료: {dict(stat)} → {os.path.relpath(a.out, ROOT)}/")
-    if stat["실패"]:
+    if stat["실패"] or stat["실패(이 영상만 거절?)"]:
         print("실패한 영상은 errors.jsonl 에 있습니다. 같은 명령을 다시 실행하면 재시도합니다.")
 
 

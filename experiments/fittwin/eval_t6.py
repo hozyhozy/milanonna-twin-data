@@ -50,6 +50,12 @@ def make_queries(d, persons, amap, classes, check=None, fname="extract_holdout.j
     qs = [b for b in build(recs, classes, amap, prefix=prefix) if b["polarity"] in POL2STANCE]
     for b in qs:
         b["gold"] = POL2STANCE[b["polarity"]]                                       # 찬성/조건부/반대 → 지지/조건부/거절
+    neutral_p = os.path.join(d, "query_neutral.json")                               # 12/08: 대상 이름의 평가어 빼기 {원래: 중립}
+    if os.path.exists(neutral_p):                                                   # ('싼 클렌징 티슈' → '클렌징 티슈') — 질의에 정답이 새지 않게
+        nmap = read_json(neutral_p)
+        for b in qs:
+            b["topic_orig"] = b["topic"]
+            b["topic"] = nmap.get(b["topic"], b["topic"])
     if check:                                                                       # 사람 확인 반영
         out = []
         for b in qs:
@@ -143,7 +149,8 @@ def main():
          f"- 사람: {', '.join(persons)} · 질의 {len(qs)}개 (처음 보는 대상 {sum(not q['seen'] for q in qs)})",
          f"- 정답: {'사람 확인 반영 (' + os.path.basename(a.gold_check) + ')' if check else 'LLM 정답(확인 전) — 사람 확인 후 다시 계산할 것'}",
          f"- 코드북: {'v1 확정' if (amap or {}).get('reviewed') else '초안(검토 전)'} · 파라미터: " + ("θ 개발 구간에서 정함 (tune_t6.py, params_t6.json): " + ", ".join(f"{k} {v:g}" for k, v in tuned.get("theta_by_cond", {}).items()) + f", 그 밖의 조건 {P['theta']:g} · 나머지 파라미터는 미리 정한 기본값" if tuned else "미리 정한 기본값") + " (Holdout으로 조정하지 않음)",
-         f"- 정답 분포: " + ", ".join(f"{s} {sum(q['gold'] == s for q in qs)}" for s in STANCES), ""]
+         f"- 정답 분포: " + ", ".join(f"{s} {sum(q['gold'] == s for q in qs)}" for s in STANCES),
+         f"- 대상 이름 중립화: " + (f"query_neutral.json 적용 — 평가어를 뺀 질의 {sum(q.get('topic_orig', q['topic']) != q['topic'] for q in qs)}개" if any('topic_orig' in q for q in qs) else "안 함 (질의 이름에 평가어가 남아 있을 수 있음)"), ""]
     L.insert(-1, f"- 결과(C) 범주가 붙은 의견: {n_cc} / {n_ops}" + (" — 0이면 v3 의 S_C·A·C 관련도가 작동하지 않음 (추출 v2 → codebook.py --slot C → assign.py --slot C 먼저)"
                                                              if n_cc == 0 else ""))
     res, n = summ(lambda q: True)
@@ -271,9 +278,9 @@ def main():
     nm = lambda pi: ", ".join(f"{cname.get(k, k)} {v:.2f}" for k, v in pi.items())
     main_c = "O3" if "O3" in byq else "O2-HB"                                      # 자세히 적을 제안 조건 (v3 가 있으면 v3)
     write_csv(os.path.join(d, "eval_t6_rows.csv"),
-              ["질의 ID", "사람", "질문", "대상", "종류", "도메인", "처음 보는 대상", "본인 경험 단계", "본인 근거", "정답"] + [f"{c} 예측" for c in conds]
+              ["질의 ID", "사람", "질문", "대상", "원래 대상", "종류", "도메인", "처음 보는 대상", "본인 경험 단계", "본인 근거", "정답"] + [f"{c} 예측" for c in conds]
               + [f"{main_c} 확신", f"{main_c} 빌린 비중", f"{main_c} 속성 투표(상위 3)", "정답 의견 꼬리표", "정답 의견 (범주 방향·감성)"],
-              [[q["id"], q["holder"], q.get("question") or "", q["topic"], q["kind"], q["domain"], "예" if not q["seen"] else "",
+              [[q["id"], q["holder"], q.get("question") or "", q["topic"], q.get("topic_orig", q["topic"]), q["kind"], q["domain"], "예" if not q["seen"] else "",
                 q["level"], q["own_ev"], q["gold"]] + [byq[c][q["id"]]["pred"] for c in conds]
                + ([byq[main_c][q["id"]]["confidence"], byq[main_c][q["id"]]["borrowed"], nm(byq[main_c][q["id"]]["pi"])] if main_c in byq else ["", "", ""])
                + [" | ".join(o["tag"] for o in q.get("opinions") or []),

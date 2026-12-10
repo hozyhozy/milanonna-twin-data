@@ -15,6 +15,7 @@ LLM 에게는 대상 이름만 주고 지지/조건부/거절 하나를 고르�
   G3-실명  실명(채널명)만, 자료 없음 — 모델이 이미 아는 정도 (real_names.json, 로컬 전용)
 
 출력 (run 폴더): predictions_t6_baselines.jsonl, baselines_t6.md
+표본 (--sample ids.json --sample-conds "B1-RAG+분포"): 비싼 조건은 표본 질의만 묻고, 모든 조건을 표본 질의에서 따로 비교하는 표를 덧붙인다 (12/08 cc62)
 개발 구간 (--split Dev): tune_t6.py 가 만든 tune_t6_rows.csv 질의로 돌려 기준선 설정(k, 분포 유무)을 고른다.
   출력은 predictions_t6_baselines_dev.jsonl, baselines_t6_dev.md (O2-HB 비교는 predictions_t6_dev.jsonl)
 """
@@ -44,6 +45,9 @@ def main():
     ap.add_argument("--demo", default="", help="인구통계 소개 JSON {사람: 문장} (없으면 persons.json intro)")
     ap.add_argument("--real", default="", help="실명 JSON (기본: data/influencers/real_names.json)")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--sample", default="", help="표본 질의 ID JSON 목록")
+    ap.add_argument("--sample-conds", default="", help="표본 질의만 물을 조건 (쉼표)")
+    ap.add_argument("--extra", default="", help="표본 조건에 더 물을 질의 ID JSON (표본 표에는 안 넣음; 예: ④ 단계 전부)")
     ap.add_argument("--split", default="Holdout", choices=["Holdout", "Dev"], help="Dev = 개발 구간 질의(tune_t6_rows.csv)로 설정 고르기")
     a = ap.parse_args()
     d = run_dir(a.run)
@@ -53,6 +57,11 @@ def main():
     rows = list(csv.DictReader(open(os.path.join(d, "tune_t6_rows.csv" if sfx else "eval_t6_rows.csv"), encoding="utf-8-sig")))
     gold = {r["질의 ID"]: r["정답"] for r in rows}
     conds = a.conds.split(",")
+    samp = set(read_json(a.sample)) if a.sample else set()
+    scond = set(a.sample_conds.split(",")) if a.sample_conds else set()
+    ask_ids = samp | (set(read_json(a.extra)) if a.extra else set())
+    stage = {r["질의 ID"]: r.get("본인 경험 단계", "") for r in rows}
+    own_ev = {r["질의 ID"]: r.get("본인 근거", "") for r in rows}
 
     train = {p: [u for u in utts if u["person"] == p and split_for(u) == "Train" and not u.get("sponsored")] for p in persons}
     for p in train:
@@ -104,7 +113,8 @@ def main():
     done = {(x["cond"], x["mention_id"]): x for x in read_jsonl(out_p)} if os.path.exists(out_p) else {}
     llm = get_llm("generation")
     todo = [(c, r) for c in conds for r in sorted(rows, key=lambda r: r["사람"]) if (c, r["질의 ID"]) not in done
-            and not (c == "G3-실명" and r["사람"] not in real)]
+            and not (c == "G3-실명" and r["사람"] not in real)
+            and not (c in scond and r["질의 ID"] not in ask_ids)]
 
     def ask(cr):
         c, r = cr
@@ -133,24 +143,51 @@ def main():
     # 채점: O2-HB·MAJ·O1 은 eval_t6 의 예측을 그대로
     preds = {}
     for x in read_jsonl(os.path.join(d, f"predictions_t6{sfx}.jsonl")):
-        if x["cond"] in ("MAJ", "O1", "O2-HB"):
+        if x["cond"] in ("MAJ", "O1", "O2-HB", "O3"):
             preds.setdefault(x["cond"], []).append(x)
     for (c, _), x in done.items():
         if c in conds:
             preds.setdefault(c, []).append(x)
-    order = ["MAJ"] + conds + ["O1", "O2-HB"]
+    order = ["MAJ"] + conds + ["O1", "O2-HB", "O3"]
     L = ["# T6 기준선 비교 (중간 발표판)" + (" — 개발 구간 (설정 고르기용)" if sfx else ""), "",
          f"- 질의 {len(rows)}개 ({'tune_t6.py' if sfx else 'eval_t6.py'} 와 같은 질의·정답, 처음 보는 대상 {sum(r['처음 보는 대상'] == '예' for r in rows)}개)",
-         "- 정답: LLM 정답(사람 확인 전)", "",
-         "| 조건 | n | macro-F1 | 정확도 | 예측 분포 (지지/조건부/거절) | O2-HB − 이 조건 (macro-F1, 95% 구간) |", "|---|---|---|---|---|---|"]
+         "- 정답: LLM 정답(사람 확인 전)"]
+
+    def table(ids, title):
+        out = ["", f"## {title}", "",
+               "| 조건 | n | macro-F1 | 정확도 | 예측 분포 (지지/조건부/거절) | O2-HB − 이 조건 | O3 − 이 조건 |", "|---|---|---|---|---|---|---|"]
+        for c in order:
+            rs = [x for x in preds.get(c, []) if ids is None or x["mention_id"] in ids]
+            if not rs or (ids is None and c in scond):
+                continue
+            s = summarize(rs, gold)
+            dist = "/".join(str(sum(r["pred"] == k for r in rs)) for k in STANCES)
+            bs = {}
+            for ref in ("O2-HB", "O3"):
+                b = None if c == ref or ref not in preds else paired_bootstrap(preds[ref], rs, gold)
+                bs[ref] = "" if b is None else "{:+.3f} [{:+.3f}, {:+.3f}]".format(*b)
+            out.append(f"| {c} | {s['n']} | {s['macro_f1_all']:.3f} | {s['acc_all']:.3f} | {dist} | {bs['O2-HB']} | {bs['O3']} |")
+        return out
+    # 강조: ④ 그 분야를 말한 적 없음 — 본인 자료가 없을 때 남의 의견을 빌려 오는 값어치 (12/08 요청)
+    s4 = {i for i, v in stage.items() if v == "④"}
+    if s4:
+        L += table(s4, f"④ 그 분야를 말한 적 없는 질의 {len(s4)}개 — 본인 자료가 없을 때 (모든 조건 전수)")
+    L += ["", "## 본인 경험 단계별 macro-F1 (n)", "",
+          "① 같은 대상을 말해 봄 · ② 같은 종류만 · ③ 같은 분야의 다른 물건만 · ④ 그 분야를 말한 적 없음. 표본만 물은 조건은 n 이 작다.", "",
+          "| 조건 | " + " | ".join(["①", "②", "③", "④", "본인 근거 적음"]) + " |", "|---|" + "---|" * 5]
+    groups = [{i for i, v in stage.items() if v == k} for k in ["①", "②", "③", "④"]] + [{i for i, v in own_ev.items() if v == "적음"}]
     for c in order:
-        rs = preds.get(c, [])
-        if not rs:
-            continue
-        s = summarize(rs, gold)
-        dist = "/".join(str(sum(r["pred"] == k for r in rs)) for k in STANCES)
-        bs = "" if c == "O2-HB" else "{:+.3f} [{:+.3f}, {:+.3f}]".format(*paired_bootstrap(preds["O2-HB"], rs, gold))
-        L.append(f"| {c} | {s['n']} | {s['macro_f1_all']:.3f} | {s['acc_all']:.3f} | {dist} | {bs} |")
+        cells = []
+        for g in groups:
+            rs = [x for x in preds.get(c, []) if x["mention_id"] in g]
+            cells.append(f"{summarize(rs, gold)['macro_f1_all']:.3f} ({len(rs)})" if rs else "")
+        if any(cells):
+            L.append(f"| {c} | " + " | ".join(cells) + " |")
+    L += table(None, "전체 질의" + (f" (표본만 물은 조건 {sorted(scond)} 은 아래 표에)" if scond else ""))
+    if samp:
+        sg = [gold[i] for i in samp if i in gold]
+        L += table(samp, f"표본 질의 {len(sg)}개 — 모든 조건을 같은 질의에서 비교")
+        L += ["", "표본 정답 분포 (지지/조건부/거절): " + "/".join(str(sum(g == k for g in sg)) for k in STANCES)]
     L += ["", f"정답 분포 (지지/조건부/거절): " + "/".join(str(sum(g == k for g in gold.values())) for k in STANCES)]
     open(os.path.join(d, f"baselines_t6{sfx}.md"), "w", encoding="utf-8").write("\n".join(L) + "\n")
     print("\n".join(L))

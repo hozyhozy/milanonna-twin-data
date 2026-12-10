@@ -16,6 +16,11 @@
        β̂ × 방향(방향 앎 = 정답 의견의 축 끝. 축 방식에서만 뜻이 있음. 평가 축이면 방향 ≈ 감성이라 순환적) · 방향만(순환 확인용)
   ③ 묶음 (범주, 감성)  ①의 범주 + ②의 감성 → 미시 P · R · F1 (ASQP 방식, 두 칸 모두 같아야 정답)
        기준 = B-분야 + 늘 좋다 · 사람 = B-사람 + 사람 평균 · O3 = O3-π + O3
+  --base (12/08): 바탕(LLM-m + δ개인) 감성 = sgn(m × β̂), m = clip((m_LLM 또는 O3 m) + δ개인) (llm_m_t6.py 와 같은 m).
+       ③ 은 O3-π 범주 + 이 감성. ② 정답 범주 · ③ 범주에 m_LLM 이 아직 없으면 llm_m_t6.py 와 같은 질문으로 물어
+       llm_m_cache.json 에 더한다 (사람 정보 없음, CLAUDE_RELAY 면 서브에이전트). 결과 asqp_t6_base.md
+  --base-tau (12/08): --base 에 더해 (a) '점수 s = m × β̂ < −τ 면 싫다' 의 τ 를 Dev ② macro-F1 로 고른 행(O3 τ · 바탕 τ)과
+       (b) μ_f(언급 편향)를 빼지 않은 m = clip(m_LLM + δ̂) 의 '바탕+μ' (τ 0 · Dev τ). Dev 질의의 빠진 m_LLM 도 채운다. 결과 asqp_t6_base2.md
 출력: run 폴더 asqp_t6.md (새 파일. 있으면 멈춤, --force)
 """
 import argparse, csv, json, os, random, sys
@@ -31,6 +36,9 @@ from diag_t6 import f1_of  # noqa: E402
 
 KS = [1, 2, 3, 4, 5, 6]
 SENT_M = ["늘 좋다", "사람 평균", "남들 평균", "O3 (m×β̂)", "β̂×방향", "방향만"]
+BASE = "바탕 (m_LLM+δ개인)×β̂"
+O3_T, BASE_T, BMU, BMU_T = "O3 τ", "바탕 τ", "바탕+μ", "바탕+μ τ"                  # --base-tau 변형
+TAUS = [round(-0.2 + 0.01 * i, 2) for i in range(71)]                                 # −0.20 … +0.50
 
 
 def sgn(x):
@@ -50,6 +58,52 @@ def prf(pairs):
     return P, R, (2 * P * R / (P + R) if P + R else 0.0)
 
 
+def fill_mllm(d, hq, cb, model, o3cats):
+    """바탕용 m_LLM: ② 정답 범주와 ③ O3-π 범주 중 llm_m_cache.json 에 없는 (대상, 속성)만 llm_m_t6.py 와 같은 질문으로 묻는다.
+    정답 의견의 감성·방향은 질문에 넣지 않는다 (대상 이름 · 종류 · 분야 · 속성 ID 만). 반환: ({키: m_LLM}, {(사람, 범주): δ개인})"""
+    from llm_m_t6 import SYSTEM as MSYS, user_text, CHUNK
+    from ftcommon import get_llm, parse_json
+    from concurrent.futures import ThreadPoolExecutor
+    info = {c["id"]: c for v in cb["domains"].values() for c in (v["categories"] if isinstance(v, dict) else v)}
+    cpath = os.path.join(d, "llm_m_cache.json")
+    cache = {(x["topic"], x["kind"], x["domain"], x["cat"]): x["m_llm"] for x in read_json(cpath)}
+    need = defaultdict(set)
+    for q in hq:
+        fs = {o["cat"] for o in gold_ops(q)} | set(o3cats(q))
+        for f in fs:
+            if f in info and (q["topic"], q["kind"], q["domain"], f) not in cache:
+                need[(q["topic"], q["kind"], q["domain"])].add(f)
+    bydom = defaultdict(list)
+    for (t, kind, dom), fs in sorted(need.items()):
+        bydom[dom].append((t, kind, sorted(fs)))
+    jobs = [(dom, [(f"T{j + 1:02d}", t, kind, fs) for j, (t, kind, fs) in enumerate(lst[i:i + CHUNK])])
+            for dom, lst in sorted(bydom.items()) for i in range(0, len(lst), CHUNK)]
+    print(f"바탕 m_LLM: 새로 물을 (대상, 속성) {sum(len(v) for v in need.values())} · 질문 {len(jobs)}", flush=True)
+    if jobs:
+        llm = get_llm("judge")
+        with ThreadPoolExecutor(8) as ex:
+            res = list(ex.map(lambda job: (job, llm.chat(MSYS, user_text(job[0], job[1], info), temperature=0.0, seed=0, json_mode=True)[0]), jobs))
+        empty = 0
+        for (dom, items), txt in res:
+            j = parse_json(txt) or {}
+            for k, t, kind, fs in items:
+                row = j.get(k)
+                if not isinstance(row, dict):
+                    empty += len(fs)
+                    continue
+                for f in fs:
+                    v = row.get(f)
+                    cache[(t, kind, dom, f)] = float(v) if isinstance(v, (int, float)) and -1.0 <= v <= 1.0 else None
+        json.dump([{"topic": t, "kind": k, "domain": dm, "cat": f, "m_llm": v} for (t, k, dm, f), v in sorted(cache.items())],
+                  open(cpath, "w", encoding="utf-8"), ensure_ascii=False, indent=0)
+        if empty:
+            raise SystemExit(f"답 없는 (대상, 속성) {empty}개. 릴레이 답을 채운 뒤 다시 실행하세요.")
+    dj = read_json(os.path.join(d, "llm_m_delta.json"))
+    dper = {(x["person"], x["cat"]): x["delta"] - dj["mu"].get(x["cat"], 0.0) for x in dj["delta"]}
+    dfull = {(x["person"], x["cat"]): x["delta"] for x in dj["delta"]}                  # δ̂ (본인 n>0) — 없으면 μ_f
+    return {k: v for k, v in cache.items() if v is not None}, dper, dfull, dj["mu"]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", required=True)
@@ -63,10 +117,19 @@ def main():
                     help="질의별 (범주, 감성) 답을 asqp_rows_t6.jsonl 로 쓴다 (보고서 예시용). md 가 이미 있으면 md 는 그대로 둔다")
     ap.add_argument("--o3llm", action="store_true",
                     help="--llm 에 더해 온톨로지→LLM(asqp_o3llm_t6.py 의 predictions_asqp_o3llm.jsonl)도 넣고 asqp_t6_o3llm.md 로 쓴다")
+    ap.add_argument("--base-tau", action="store_true",
+                    help="--base 에 τ(Dev 에서 고름) · μ_f 변형을 더해 asqp_t6_base2.md 로 쓴다")
+    ap.add_argument("--base", action="store_true",
+                    help="바탕(LLM-m + δ개인) 감성을 더하고 asqp_t6_base.md 로 쓴다 (--o3llm 과 함께 쓰면 LLM 조건도 넣음)")
     a = ap.parse_args()
     d = run_dir(a.run)
     a.llm = a.llm or a.o3llm
-    out = os.path.join(d, "asqp_t6_o3llm.md" if a.o3llm else "asqp_t6_llm.md" if a.llm else "asqp_t6.md")
+    a.base = a.base or a.base_tau
+    out = os.path.join(d, "asqp_t6_base2.md" if a.base_tau else "asqp_t6_base.md" if a.base else "asqp_t6_o3llm.md" if a.o3llm else "asqp_t6_llm.md" if a.llm else "asqp_t6.md")
+    if a.base:
+        SENT_M.append(BASE)
+    if a.base_tau:
+        SENT_M.extend([O3_T, BASE_T, BMU, BMU_T])
     LP = defaultdict(dict)                                                           # LLM 조건 → 질의 → {cats, sent}
     if a.llm:
         from ftcommon import read_jsonl
@@ -159,11 +222,40 @@ def main():
         if meth == "O3 (m×β̂)":
             m, b = model(q)[1].get(f), beta(q, f)
             return sgn(m * b) if m is not None and b is not None else 1
+        if meth == BASE:
+            m, b = mbase(q, f), beta(q, f)
+            return sgn(m * b) if m is not None and b is not None else 1
+        if meth in (O3_T, BASE_T, BMU, BMU_T):                                       # 점수 s < −τ 면 싫다 (τ 0 이면 위와 같은 규칙)
+            s = score(q, f, meth)
+            return 1 if s is None else (-1 if s < -TAU.get(meth, 0.0) else 1)
         if meth == "β̂×방향":
             b = beta(q, f)
             return sgn(b * dirn) if b is not None and dirn in (1, -1) else 1
         if meth == "방향만":
             return dirn if dirn in (1, -1) else 1
+
+    TAU = {}
+    if a.base:
+        mllm, dper, dfull, mu = fill_mllm(d, hq + (dq if a.base_tau else []), cb, model, lambda q: cats_pred(q, "O3-π", 3))
+
+        def mbase(q, f, withmu=False):
+            ml = mllm.get((q["topic"], q["kind"], q["domain"], f))
+            m0 = ml if ml is not None else model(q)[1].get(f)
+            dl = dfull.get((q["holder"], f), mu.get(f, 0.0)) if withmu else dper.get((q["holder"], f), 0.0)
+            return None if m0 is None else max(-1.0, min(1.0, m0 + dl))
+
+        def score(q, f, meth):
+            b = beta(q, f)
+            m = model(q)[1].get(f) if meth == O3_T else mbase(q, f, withmu=meth in (BMU, BMU_T))
+            return None if m is None or b is None else m * b
+
+    if a.base_tau:                                                                    # τ 를 Dev ② macro-F1(모든 의견)로
+        dops = [(q, o) for q in dq for o in gold_ops(q) if o.get("sentiment") in (1, -1)]
+        dg = [o["sentiment"] for _, o in dops]
+        for meth in (O3_T, BASE_T, BMU_T):
+            sc = [score(q, o["cat"], meth) for q, o in dops]
+            TAU[meth] = max(TAUS, key=lambda t: (round(macro_f1(dg, [1 if s is None else (-1 if s < -t else 1) for s in sc], labels=(1, -1)), 6), -abs(t)))
+        print("Dev 에서 고른 τ:", TAU, "· Dev 의견", len(dg), flush=True)
 
     rows = {r["질의 ID"]: r for r in csv.DictReader(open(os.path.join(d, "eval_t6_rows.csv"), encoding="utf-8-sig"))}
     unseen = lambda q: rows.get(q["id"], {}).get("처음 보는 대상") == "예"
@@ -179,6 +271,14 @@ def main():
          f"- Holdout 질의 {len(hq_all)} 중 A 범주 의견이 있는 질의 {len(hq)} (처음 보는 대상 {sum(unseen(q) for q in hq)}) · Dev {len(dq)} (k 고르기)",
          "- 점수는 ASQP 처럼 묶음 단위 미시 정밀도(P) · 재현율(R) · F1. ② 는 범주가 주어진 감성 맞히기라 정확도 · macro-F1 도 쓴다.",
          "- Dev 에서 고른 k: " + " · ".join(f"{m} {kbest[m]}" for m in CM), ""]
+    if a.base:
+        gk = [(q["topic"], q["kind"], q["domain"], o["cat"]) for q in hq for o in gold_ops(q) if o.get("sentiment") in (1, -1)]
+        L.insert(-1, f"- 바탕 = (m_LLM + δ개인) × β̂ — m_LLM 은 Claude 서브에이전트(사람 정보 없음, 사람 검수 없음), 없으면 O3 m. "
+                 f"② 정답 의견 중 m_LLM 값이 있는 것 {sum(k in mllm for k in gk)}/{len(gk)} · δ개인 = δ̂ − μ_f (llm_m_delta.json)")
+    if a.base_tau:
+        L.insert(-1, "- τ 변형: 점수 s = m × β̂ 가 −τ 보다 작으면 싫다 (τ 0 = 부호 규칙). τ 는 Dev 질의의 ② macro-F1(모든 의견)로 −0.20…+0.50 에서 고름: "
+                 + " · ".join(f"{k} {v:+.2f}" for k, v in TAU.items())
+                 + " · 바탕+μ = m 에 μ_f(속성 평균 치우침, 언급 편향)를 빼지 않음: clip(m_LLM + δ̂), δ̂ 는 본인 의견 없으면 μ_f")
     stage = lambda q: rows.get(q["id"], {}).get("본인 경험 단계", "")
     gold_st = lambda q: rows.get(q["id"], {}).get("정답", "")
     # 입장 3분류에서 거절은 드물고 O3 가 거의 못 맞힌다 → 거절 질의 안의 '싫다' 의견은 맞히는지 따로 본다
@@ -201,6 +301,10 @@ def main():
         CMs, SMs = CM + lm, SENT_M + lm
         kb = {**kbest, **{c: 3 for c in lm}}
         TRI = [("기준", "B-분야", "늘 좋다"), ("사람", "B-사람", "사람 평균")] + [(c, c, c) for c in lm] + [("O3", "O3-π", "O3 (m×β̂)")]
+        if a.base:
+            TRI.append(("바탕", "O3-π", BASE))
+        if a.base_tau:
+            TRI += [(x, "O3-π", x) for x in (O3_T, BASE_T, BMU, BMU_T)]
         if a.dump and name == "전체":                                                 # 질의별 답 (LLM 답은 predictions 파일에 따로 있음)
             dump = []
             for q in qs:
@@ -283,10 +387,22 @@ def main():
                       (f"② macro-F1 · {gname}", "β̂×방향 − 방향만", lambda I, S=S: mf([S["β̂×방향"][i] for i in I]) - mf([S["방향만"][i] for i in I]))]
             comps += [(f"② macro-F1 · {gname}", f"O3 − {c}", lambda I, S=S, c=c: mf([S["O3 (m×β̂)"][i] for i in I]) - mf([S[c][i] for i in I])) for c in lm]
             comps += [(f"② macro-F1 · {gname}", f"{HY} − {c}", lambda I, S=S, c=c: mf([S[HY][i] for i in I]) - mf([S[c][i] for i in I])) for c in hy_vs]
+            if a.base:
+                comps += [(f"② macro-F1 · {gname}", f"바탕 − {c}", lambda I, S=S, c=c: mf([S[BASE][i] for i in I]) - mf([S[c][i] for i in I]))
+                          for c in ["O3 (m×β̂)", "사람 평균"] + lm]
+            if a.base_tau:
+                comps += [(f"② macro-F1 · {gname}", f"{v} − {c}", lambda I, S=S, v=v, c=c: mf([S[v][i] for i in I]) - mf([S[c][i] for i in I]))
+                          for v in (O3_T, BASE_T, BMU, BMU_T) for c in ["O3 (m×β̂)", "사람 평균"] + lm]
         comps += [("③ F1", "O3 − 기준", lambda I: prf([tup["O3"][i] for i in I])[2] - prf([tup["기준"][i] for i in I])[2]),
                   ("③ F1", "O3 − 사람", lambda I: prf([tup["O3"][i] for i in I])[2] - prf([tup["사람"][i] for i in I])[2])]
         comps += [("③ F1", f"O3 − {c}", lambda I, c=c: prf([tup["O3"][i] for i in I])[2] - prf([tup[c][i] for i in I])[2]) for c in lm]
         comps += [("③ F1", f"{HY} − {c}", lambda I, c=c: prf([tup[HY][i] for i in I])[2] - prf([tup[c][i] for i in I])[2]) for c in hy_vs]
+        if a.base:
+            comps += [("③ F1", f"바탕 − {c}", lambda I, c=c: prf([tup["바탕"][i] for i in I])[2] - prf([tup[c][i] for i in I])[2])
+                      for c in ["O3", "사람"] + lm]
+        if a.base_tau:
+            comps += [("③ F1", f"{v} − {c}", lambda I, v=v, c=c: prf([tup[v][i] for i in I])[2] - prf([tup[c][i] for i in I])[2])
+                      for v in (O3_T, BASE_T, BMU, BMU_T) for c in ["O3", "사람"] + lm]
         rng = random.Random(0)
         boots = [[rng.randrange(len(qs)) for _ in qs] for _ in range(a.boot)]
         L += ["", f"### 차이와 95% 신뢰구간 (질의 단위 부트스트랩 {a.boot}회)", "", "| 지표 | 비교 | 차이 | 95% 구간 |", "|---|---|---|---|"]
