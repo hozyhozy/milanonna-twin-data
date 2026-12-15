@@ -20,6 +20,9 @@ python3 experiments/fittwin/assign.py --run mid
     의견의 1% 미만인 범주(지울 후보, 사람이 판단).
 모의 모드는 모의 자료의 정답 묶음(_mock_synonyms.json, '!'는 반대쪽)으로 배정한다.
 
+(12/07) 축 방식 코드북 (induce.py --axis, 범주에 kind 가 있음): 지시문 USER_AXIS 를 쓴다.
+  - 방향 = 대상이 그 축의 어느 끝(사실)인가. 좋다·싫다로 정하지 않는다 (예: "기름져서 별로" → 유분 축의 '많다' 끝).
+  - 평가만 있고 사실이 없는 꼬리표("좋다")는 '없음'.
 출력: assign.json {"codebook_version", "reviewed", "map": {도메인: {꼬리표: {"cat": 범주 ID|None, "dir": ±1|0}}}}
       assign.csv (사람이 훑어보는 표), queue.csv (새 개념 대기열)
 
@@ -46,6 +49,20 @@ USER = """도메인: {dom}
 각 꼬리표를 범주 하나와 방향에 배정하라.
 - 대상이 그 범주의 + 쪽 성질이면 "+", − 쪽 성질이면 "-".
 - 맞는 범주가 없거나, 평가어(좋다·아쉽다)·본인에게 생기는 결과·가치라서 대상의 성질이 아니면 category 를 "없음"으로.
+JSON: {{"items": [{{"no": 번호, "category": "범주 ID 또는 없음", "direction": "+ 또는 -"}}]}}"""
+
+
+USER_AXIS = """도메인: {dom}
+[속성 축 목록] (ID · 이름 · 정의 · 한 끝(+) / 반대 끝(−) · 종류)
+{cats}
+
+[분류할 특징 꼬리표] (번호 · 꼬리표 · 대상: 원문 구절)
+{items}
+
+각 꼬리표를 축 하나와 방향에 배정하라.
+- 방향은 대상이 그 축의 어느 끝에 있는가(사실)로만 정한다: + 끝이면 "+", − 끝이면 "-". 말한 사람이 좋아했는지 싫어했는지는 따지지 않는다.
+  예: "기름져서 별로다" 와 "촉촉하게 유분감이 있어 좋다" 는 둘 다 유분 축의 '많다' 끝이다.
+- 평가어(좋다·아쉽다)만 있고 대상의 사실이 없거나, 본인에게 생기는 결과·가치이거나, 맞는 축이 없으면 category 를 "없음"으로.
 JSON: {{"items": [{{"no": 번호, "category": "범주 ID 또는 없음", "direction": "+ 또는 -"}}]}}"""
 
 
@@ -140,7 +157,9 @@ def assign_llm(llm, dom, cats, tags, user=None, order="shuffle", seed=0, rep=0, 
     """한 도메인의 꼬리표 목록을 25개씩 배정. {꼬리표: {"cat", "dir"}}. user: 결과(C) 배정이면 USER_C.
     order: shuffle 이면 호출마다 범주 목록 순서를 섞는다 (위치 편향 줄이기). log: 섞은 seed 기록 목록."""
     ids = {c["id"] for c in cats}
-    line = lambda c: f"- {c['id']} · {c['name']} · {c.get('definition', '')} · + {c.get('plus', '')} / − {c.get('minus', '')}"
+    line = lambda c: (f"- {c['id']} · {c['name']} · {c.get('definition', '')} · + {c.get('plus', '')} / − {c.get('minus', '')}"
+                      + (f" · {c['kind']}" if c.get("kind") else ""))
+    axis = user is None and any(c.get("kind") for c in cats)            # (12/07) 축 방식 코드북
     out = {}
     for i in range(0, len(tags), 25):
         chunk = tags[i:i + 25]
@@ -154,7 +173,7 @@ def assign_llm(llm, dom, cats, tags, user=None, order="shuffle", seed=0, rep=0, 
         catlines = "\n".join(line(c) for c in cs)
         items = "\n".join(f"{j + 1}. {t} · {ex}" for j, (t, ex) in enumerate(chunk))
         if user is None:                                                  # 속성(A) 배정: 도메인 이름을 함께 준다
-            prompt = USER.format(dom=dom, cats=catlines, items=items)
+            prompt = (USER_AXIS if axis else USER).format(dom=dom, cats=catlines, items=items)
         else:                                                             # 결과(C) 배정: 분야 공통이라 도메인 없음
             prompt = user.format(cats=catlines, items=items)
         text, _ = llm.chat(system=SYSTEM, user=prompt,
@@ -268,6 +287,7 @@ def main():
     name = {c["id"]: c["name"] for cats in book["domains"].values() for c in cats}
     write_json(os.path.join(d, f"assign{sfx}.json"), {"codebook_version": book.get("version"), "reviewed": reviewed,
                                                  "codebook_method": book.get("method", "human"),   # tnt = induce.py 자동 귀납
+                                                 "assigned_by": "claude-relay" if os.environ.get("CLAUDE_RELAY") else "llm",
                                                  "order": a.order, "reps": a.reps, "seed": a.seed,
                                                  "unstable": [{"domain": dm, "tag": t, "answers": v} for (dm, t), v in unstable.items()],
                                                  "map": {dom: dict(m) for dom, m in amap.items()}})
@@ -305,7 +325,7 @@ def main_c(a, d):
     cats = [c for c in book["domains"].get(C_GROUP, []) if not c.get("candidate")]
     recs = read_jsonl(os.path.join(d, "extract.jsonl")) + read_jsonl(os.path.join(d, "extract_holdout.jsonl"))
     info = collect_c(recs)
-    by = "llm"
+    by = "claude-relay" if os.environ.get("CLAUDE_RELAY") else "llm"
     if a.manual:                                                          # Claude·사람이 정한 배정을 그대로 씀
         man = read_json(a.manual)
         by = man.get("assigned_by", "manual")

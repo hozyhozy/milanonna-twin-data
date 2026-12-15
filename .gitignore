@@ -41,3 +41,6 @@ experiments/results/perf_report.json
 
 # FitTwin 수집 자료: 실명·자막 전문·댓글 (로컬 전용)
 data/influencers_raw/
+
+# T6 보고서 내부용 판 (채널 실명 포함, 로컬 전용)
+docs/T6_Performance_Report_내부용.html
